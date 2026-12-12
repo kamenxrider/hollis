@@ -65,5 +65,25 @@ Keep package digests, live receipts and local recovery material outside the
 public repository. A route receipt identifies the Hollis transport. Apple's
 internal backend selection is unknown.
 
+### Follow-up with local JSON checks on 12 December 2026
+
+The original six live checks passed five cases on the validation build.
+Local text, Local guided output, Cloud Pro text, PNG generation and
+On-Device chat continuation passed. The Cloud JSON answer contained an
+undeclared property. Hollis rejected it with `invalid_json_output` and
+reported `schema` / `unexpected_key` without returning the answer.
+This identifies the mismatch on this run. The earlier mismatch remains
+unclassified.
+
+Three separate Cloud JSON checks passed for a string, a boolean and an
+integer calculation. A separate experimental build with stronger wording
+about field names failed the original Cloud case again. Testing stopped
+there and that wording was excluded. Every live attempt was serial, with
+at least 46 seconds between calls. No case was retried on the same build.
+
+The checks establish that Hollis can reject an incorrect object when given
+an appropriate contract. A small passing sample cannot establish model
+reliability. Keep exact values under independent verification.
+
 No release or hosted mirror activation is implied by these notes.
 [Earlier results](../../EVIDENCE.md) apply to the versions named there.
