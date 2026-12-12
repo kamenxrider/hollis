@@ -131,8 +131,9 @@ and piped stdin together with file input is refused rather than silently
 dropping one. A pipe held open with no data is not waited on. Each call is
 stateless; use "hollis chat" for persistent, SQLite-backed conversations.
 
-The default model is auto: cloud first, with one on-device fallback only for
-a confirmed missing bridge. Provider limits never retry or fall back.
+The default model is auto. It selects cloud unless discovery confirms before
+launch that its bridge is absent. Only then can it select on-device. Once a
+Shortcut is launched there is no retry or fallback, even on a provider limit.
 Explicit choices: cloud (AFM 3
 Cloud), cloud-pro (AFM 3 Cloud Pro; macOS 27+ — unavailable if that
 bridge is not installed), on-device (AFM 3 Core / Core Advanced by
@@ -455,11 +456,11 @@ without another model round or a new resume protocol.`,
 			if err != nil && !canAttemptAfterDiscoveryFailure(resolved, m) {
 				return resolutionCLIError(err)
 			}
-			availability := resolved
-			if format == "json" {
-				availability = jsonResolvedAvailability(resolved)
+			operation := runner.OperationText
+			if len(images) > 0 {
+				operation = runner.OperationImageInput
 			}
-			if err := checkModelAvailable(availability, m); err != nil {
+			if err := checkRouteAvailable(runner.RouteRequest{Model: m, Operation: operation, JSON: format == "json", Bridges: resolved}); err != nil {
 				return err
 			}
 			applyResolvedRefs(r, resolved)

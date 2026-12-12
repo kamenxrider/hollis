@@ -41,6 +41,12 @@ back to text with an import hint; discovery and imports never run inference.
 For a manual run, set `HOLLIS_STATE_DIR` to a temporary folder. Never use the
 real state in `~/Library/Application Support/hollis`.
 
+Use the [roadmap](docs/roadmap.md) for priorities. GitHub main is authoritative.
+The [GitLab mirror](docs/mirror.md) follows approved changes in one direction.
+Keep local recovery material and live responses out of source. Use
+`doctor --preview` for a new request and `chats show` for a saved route.
+Never infer permission to replay an older automatic chat to a remote route.
+
 ## Rules you would not guess
 
 - Never call Cloud, Cloud Pro, ChatGPT, Shortcuts inference or image generation

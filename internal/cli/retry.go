@@ -65,6 +65,9 @@ func addLocalRetry(cmd *cobra.Command, flags *rootFlags) {
 			if err != nil {
 				return notFoundErr(err)
 			}
+			if err := requireChatRoute(conv); err != nil {
+				return err
+			}
 			selected = runner.Model(conv.Model)
 		} else {
 			var err error

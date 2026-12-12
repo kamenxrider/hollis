@@ -28,8 +28,9 @@ A request can still fail or return wrong data. Shortcut routes do not enforce
 requested fields, types or values: models may add keys, use `false` or `"null"`
 instead of null, nest answers or change punctuation. Local `--schema` constrains
 structure and types to the supported schema subset, not factual correctness.
-If the JSON bridge
-is missing, Hollis keeps the text-bridge behavior and suggests
+In the development version, an explicit text bridge override keeps using that
+workflow for validated JSON. It does not authorize a separate Dictionary bridge.
+If the JSON bridge is missing, Hollis keeps the text-bridge behavior and suggests
 `hollis setup --import <route>`; envelopes include `json_bridge_hint` (under
 `error.details` on invalid output). Doctor reports missing JSON bridges as
 warnings, not readiness errors. Numeric spelling is preserved: Shortcuts may
@@ -394,9 +395,10 @@ or change permissions. An unset value prints a blank line (exit 0); JSON
 reports `value: ""` and `configured: false`. Both support JSON, agent output
 and field selection.
 
-For `respond` and new text chats, model priority is positional
+For `respond` and the future text route of a new chat, model priority is positional
 `model <tier>` > `--model` > `HOLLIS_MODEL` > saved model > built-in default.
-A continued chat always uses its stored model, ignoring `HOLLIS_MODEL`.
+A continued chat uses its stored route, ignoring `HOLLIS_MODEL`. An unresolved
+`auto` chat needs an explicit destination before it can replay history.
 For `respond`, `chat` and `image generate`, timeout priority is
 `--timeout` > `HOLLIS_TIMEOUT` > saved timeout > command default (30 seconds
 for text, 120 seconds for image generation). All durations must be greater
@@ -415,9 +417,12 @@ controls this setting.
 
 Scripts, no-TTY, `--no-input`, JSON, and agent calls use the same default.
 JSON failure output includes `error.suggestion`. Opt-in also works in those
-modes, subject to normal approval. It adds a stderr notice and JSON
-`tool_results_bounded` metadata, and saves each full result privately at mode
-0600. HTTP and batch never execute MCP tools. See
+modes, subject to normal approval. A tool may already have changed something
+before its result proves too large. Check the effect before repeating it.
+For partial results, human output warns even with `--quiet`. Machine output
+retains `tool_results_bounded` through field selection, with byte counts and
+`full_result_saved` when the full result was saved privately at mode 0600.
+HTTP and batch never execute MCP tools. See
 [MCP servers](mcp.md#opt-in-to-partial-local-results) for the disclosure and storage rules.
 
 ### Prompt or command
@@ -519,7 +524,40 @@ When images are present, give the prompt as an argument, with `--prompt-file`, o
 
 ## Persistent chats
 
-Shortcuts model calls are stateless. Hollis stores conversations locally and replays the transcript each turn:
+Shortcuts model calls are stateless. Hollis stores conversations locally and
+replays their text on later turns. Choose a destination you trust with that history.
+
+**In the development version**, a new `auto` text chat tries Cloud first.
+It can use On-Device only if discovery confirms Cloud is absent before launch.
+The first successful text turn fixes the route for subsequent turns. Published
+0.7.1 saves the automatic policy instead. Updating the program does not
+reconstruct a choice that an older version discarded.
+
+Before resuming an unresolved `auto` chat, including a chat that began with
+image generation, inspect it and choose a route once. These commands are local
+and perform no inference. Use the ID from `hollis chats list`.
+
+```bash
+hollis chats show CHAT_ID
+hollis chats set-route CHAT_ID --model on-device
+```
+
+For compatible text history you may choose `local`. To authorize sending stored
+history to a remote route, use a concrete model and `--allow-remote-replay`,
+for example `hollis chats set-route CHAT_ID --model cloud --allow-remote-replay`.
+This also applies to Cloud Pro and ChatGPT. You cannot change a concrete route
+this way. Without a choice, continuation stops with `chat_route_required`
+(exit 2). Start a new chat with just the information you want to share if
+an older record cannot be replayed safely.
+
+On a new `--generate-image` turn, the text route controls later conversation.
+The image bridge performs generation. Choose a supported text route explicitly
+if your default is Local, or use `hollis image generate` for a standalone image.
+The image result reports `model_requested` for future text and `model_used`
+as `image_generation`. Check `history_sent`, `reference_source` and
+`route_required` to see which context was used and whether a choice is pending.
+Local recall keeps generated file details. Later text turns use a neutral
+marker for trusted artifacts and omit the generated path and checksum.
 
 When human chat output is attached to a terminal, Hollis renders terminal
 control characters visibly so a model response or stored message cannot alter
@@ -610,6 +648,26 @@ hollis agent-context                                  # machine-readable CLI des
 
 ### Model discovery and next steps
 
+The development version can preview one new CLI request without sending a
+prompt, loading a chat, invoking tools or making an inference request.
+
+```bash
+hollis doctor --preview text --model on-device
+hollis doctor --preview json --model cloud --json
+hollis doctor --preview schema --model local --agent
+hollis doctor --preview image-input --model cloud-pro
+hollis doctor --preview image-generation
+```
+
+The preview describes the selection source, candidate, evidence, output
+format, fallback rule and kinds of context involved. Image generation checks
+the default animation setup separately. It takes no text model. The result
+applies to discovery at that moment. The actual command checks again.
+For saved chats, inspect the stored route with `chats show` instead.
+Machine-readable model and selected-route diagnostics include an `operations`
+breakdown. A matching name is discovery evidence only. A JSON-only installation
+can handle JSON while ordinary text is unavailable.
+
 `hollis models` lists all text routes, even when unavailable. The configured
 default has a `(default)` marker, or `auto` is marked when no default is saved.
 Unavailable rows explain the missing prerequisite, such as a Shortcut not
@@ -620,8 +678,8 @@ labeled unchecked.
 
 `--json` and `--agent` add `default` and `available` booleans. Concrete routes
 also include `readiness`; non-ready routes include `reason_code` and a short
-`reason`. `auto` reports availability when either Cloud or On-Device is
-callable, and includes a reason when neither is available. An unknown platform
+`reason`. For `auto`, the development version requires callable Cloud or
+confirmed Cloud absence with callable On-Device. An unknown platform
 takes precedence over discovery failures for both auto and concrete routes.
 When the platform is known and Shortcuts
 discovery fails, that reason says bridge presence is unknown, matching the

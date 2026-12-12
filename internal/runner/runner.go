@@ -41,14 +41,12 @@ const (
 )
 
 // Models returns Shortcut-backed tier IDs in canonical table order; native
-// ModelLocal has no bridge. ModelAuto is a strategy, not a tier: it tries the
-// default tier first and may fall back to the on-device model for confirmed
-// missing bridges, so it is valid for selection but
-// has no bridge of its own.
+// ModelLocal has no bridge. ModelAuto is a selection policy with no bridge
+// of its own.
 func Models() []Model { return routeOrderSnapshot() }
 
-// ModelAuto selects the default tier (cloud) and falls back to the
-// on-device model only for a confirmed missing bridge.
+// ModelAuto selects Cloud unless discovery proves before dispatch that its
+// bridge is absent for this operation. Only then can it select On-Device.
 // Explicit tier selections never fall back.
 const ModelAuto Model = "auto"
 
@@ -111,13 +109,14 @@ const (
 	KindUnsupportedMedia     Kind = "unsupported_media"
 	KindExtractMediaMismatch Kind = "extract_media_mismatch"
 	KindPageOutOfRange       Kind = "page_out_of_range"
-	KindEmptyPrompt          Kind = "empty_prompt"       // refused before spawn (hangs forever)
-	KindNoOutput             Kind = "shortcut_no_output" // exit 0 + empty stdout (also what a TTY run looks like)
-	KindShortcutMissing      Kind = "shortcut_missing"   // confirmed by Apple error text
-	KindRateLimited          Kind = "rate_limited"       // explicit rate-limit text from Apple
-	KindContentRefused       Kind = "content_refused"    // Shortcuts model rejection, code 900
-	KindAccessRequired       Kind = "access_required"    // Shortcuts account access, code 1511
-	KindUsage                Kind = "usage"              // exit 64
+	KindEmptyPrompt          Kind = "empty_prompt"        // refused before spawn (hangs forever)
+	KindNoOutput             Kind = "shortcut_no_output"  // exit 0 + empty stdout (also what a TTY run looks like)
+	KindShortcutMissing      Kind = "shortcut_missing"    // missing reference or a specific Shortcut diagnostic
+	KindRateLimited          Kind = "rate_limited"        // explicit rate-limit text from Apple
+	KindContentRefused       Kind = "content_refused"     // Shortcuts model rejection, code 900
+	KindAccessRequired       Kind = "access_required"     // Shortcuts account access, code 1511
+	KindUsage                Kind = "usage"               // exit 64
+	KindChatRouteRequired    Kind = "chat_route_required" // unresolved chat history needs a destination
 	// KindUnsupportedParameter is a well-formed request that exceeds a route
 	// limit, such as its image count, refused before any staging or spawn.
 	KindUnsupportedParameter Kind = "unsupported_parameter"
@@ -232,7 +231,7 @@ type ImageRunner interface {
 }
 
 // Fallback describes why an auto strategy moved from one tier to another.
-// Reason is empty unless Fallback is true.
+// This is a pre-dispatch choice. Reason is empty unless Used is true.
 type Fallback struct {
 	Used   bool
 	From   Model
@@ -247,18 +246,6 @@ type FallbackRunner interface {
 	// RunWithFallback executes one request and returns the fallback metadata
 	// when ModelAuto changes tiers. Explicit tiers always have Used=false.
 	RunWithFallback(ctx context.Context, model Model, prompt string) (string, Model, Fallback, error)
-}
-
-// FallbackEligible reports whether a primary-model failure may be retried on
-// the on-device tier. Only confirmed missing bridges are eligible; provider
-// limits and ambiguous outcomes must never dispatch another model call.
-func FallbackEligible(kind Kind) bool {
-	switch kind {
-	case KindShortcutMissing:
-		return true
-	default:
-		return false
-	}
 }
 
 // Usage contains measured SDK token counts, never estimates.

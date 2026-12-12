@@ -146,13 +146,18 @@ not which tools are offered. Selecting a tool never grants permission to run it.
 ### Opt in to partial Local results
 
 By default, a result that cannot fit Local stops with exit 5 and code
-`tool_result_too_large_for_local`. Nothing is truncated. The message names the
-server, tool, and full byte count, and suggests `--partial-results`.
+`tool_result_too_large_for_local`. The tool already returned a result. Hollis
+names the server and tool, reports the full byte count and saves no result file.
+**Check the effect before repeating the request.** A new invocation could
+repeat a change that already happened. A response blocked by a hard size cap
+may establish only that Hollis attempted the call. Check the server's records
+if the outcome is uncertain.
 The same rule applies without a TTY, with `--no-input`, in JSON or agent mode,
 and in scripts. JSON errors include a machine-readable `error.suggestion`.
 Later calls stop, and helper and MCP sessions close before the command exits.
 
-`--partial-results` on `respond` or `chat` allows a disclosed prefix instead.
+`--partial-results` on `respond` or `chat` allows an excerpt and saves the
+full result locally if the excerpt fits. It cannot recover an earlier response.
 `hollis config set partial-results on` saves this opt-in for attached Local
 MCP requests. `off` or `config unset partial-results` restores the hard stop.
 An explicit `--partial-results=false` overrides a saved `on` for one invocation.
@@ -166,20 +171,40 @@ An explicit larger answer limit is reserved instead of 512.
 Text blocks take priority over structured content when both are present.
 Cuts prefer complete lines or JSON elements, with word boundaries as a fallback.
 
-The original untrusted-content delimiters wrap the excerpt and its partial-result
-marker. Stderr reports the full and shown byte counts and the private full-result
-file. JSON adds `tool_results_bounded` entries with `server`, `tool`, `full_bytes`,
-`shown_bytes`, and `path`. Full normalized results, including structured content,
-are saved in the state directory's `tool-results` folder, mode 0700, with file
-mode 0600. Saving beneath `/tmp`, including symlink aliases, is refused.
-Files remain until you remove them. They can contain sensitive tool data.
-If saving or disclosure fails, the request stops before synthesis.
+The original untrusted-content delimiters wrap each excerpt and its marker.
+For human output, stderr reports the full and shown byte counts and the
+private file path even with `--quiet`. If saving or writing that warning fails,
+Hollis stops before synthesis. A file already saved stays on disk even if the
+warning, a later call or synthesis fails.
+
+JSON and agent output include a `tool_results_bounded` entry for each saved
+result. Even `--quiet --select response` keeps `shown_bytes`, `full_bytes`
+and `full_result_saved: true` in each entry, including on later errors. Agent
+output puts these entries under `results`. Select `tool_results_bounded.path`
+to include the file path, or `tool_results_bounded` for all fields including
+`server` and `tool`. Without a projection, all fields are present.
 
 The marker reads `[partial result: showing the first N of M bytes; the rest
 was not shown to the model]`. Other routes, approval, validation, and the hard 1 MiB MCP result ceiling
 are unchanged. Results that fit remain complete and are not saved separately.
 A partial result may omit the answer or an important qualification. Check the
 full result before relying on an answer that needs complete evidence.
+
+### What stays on disk
+
+The state directory's `tool-results` folder (mode 0700) holds each full
+normalized result, including structured content, in a separate file (mode
+0600). Hollis refuses to save under `/tmp`, including through symlinks.
+These files can contain sensitive data. They remain until you remove them.
+Turning off partial results affects future calls and leaves existing files alone.
+
+A successful `chat` also stores the tool arguments and framed result or
+excerpt in its transcript. `hollis chats delete <id>` removes the conversation,
+messages, search entries and run records from the active database. It leaves
+full-result files and earlier database snapshots untouched. A
+[migration backup](cli.md#database-upgrades-and-recovery) can still contain
+the transcript. WAL files, filesystem snapshots and exports can retain copies
+too. Treat those copies as sensitive when reviewing what to keep.
 
 ## Keep credentials out of `mcp.json`
 

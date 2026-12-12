@@ -18,6 +18,19 @@ VERSION, PROTOCOL, COMMIT = INSTALLER['version'], INSTALLER['protocol'], INSTALL
 
 
 class CLIInstallTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Exercise the actual setup command and archive checks. Only the OS
+        # tools and release download are synthetic. Never open a real window.
+        build = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(build.cleanup)
+        cli = Path(build.name) / 'hollis'
+        subprocess.run(['go', 'build', '-buildvcs=false', '-ldflags',
+                        f'-X github.com/kamenxrider/hollis/internal/cli.version={VERSION}',
+                        '-o', str(cli), './cmd/hollis'], cwd=ROOT, check=True,
+                       env=dict(os.environ, GOPROXY='off'), timeout=240)
+        cls.cli = cli.read_bytes()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -41,7 +54,9 @@ done
 exit 1''')
         self.command('codesign', 'exit 0')
         self.command('shortcuts', '''echo "shortcuts $*" >> "$FIXTURE_LOG"
+if [[ "$1" == list ]]; then echo "${FIXTURE_INSTALLED:-}"; exit 0; fi
 [[ "$1" == sign && "$4" == --input && "$6" == --output ]] || exit 12
+if [[ -n "${FIXTURE_FAIL_SIGN:-}" ]]; then exit 13; fi
 cp "$5" "$7"''')
         self.command('open', 'echo "open $*" >> "$FIXTURE_LOG"')
         self.command('plutil', 'echo "${FIXTURE_IMAGE_BRIDGE:-}"')
@@ -57,15 +72,10 @@ cp "$FIXTURE_ASSETS/${2##*/}" "$4"''')
     def build_assets(self, helper_version=VERSION, protocol=PROTOCOL):
         bridges = io.BytesIO()
         with zipfile.ZipFile(bridges, 'w') as z:
-            for n in ('Cloud', 'Cloud Pro', 'On-Device', 'ChatGPT', 'Image'):
-                z.writestr(n + '.shortcut', 'synthetic bridge')
-        cli = f'''#!/bin/bash
-case "$1" in
---version) echo 'hollis {VERSION}';;
-config) echo "config $*" >> "$FIXTURE_LOG"; [[ "$2" != show ]] || echo '{{"image_bridge":""}}';;
-*) exit 99;;
-esac
-'''
+            for n in ('Cloud', 'Cloud Pro', 'On-Device', 'ChatGPT'):
+                for prefix in ('AFM Bridge - ', 'AFM Bridge JSON - '):
+                    z.writestr(prefix + n + '.shortcut', 'synthetic bridge')
+            z.writestr('Hollis Image - Reference Input v2.shortcut', 'synthetic image')
         helper = f'''#!/bin/bash
 case "$1" in
 --version) echo 'hollis-native {helper_version}';;
@@ -75,7 +85,7 @@ esac
 '''
         bundle = self.assets / f'hollis-{VERSION}-darwin-arm64.zip'
         with zipfile.ZipFile(bundle, 'w') as z:
-            for n, data in [('hollis', cli), ('hollis-native', helper)]:
+            for n, data in [('hollis', self.cli), ('hollis-native', helper)]:
                 info = zipfile.ZipInfo(n); info.create_system = 3; info.external_attr = 0o100755 << 16
                 z.writestr(info, data)
             z.writestr('hollis-bridges.zip', bridges.getvalue())
@@ -85,25 +95,25 @@ esac
         self.sumline = hashlib.sha256(bundle.read_bytes()).hexdigest() + '  ' + bundle.name + '\n'
         (self.assets / 'SHA256SUMS').write_text(self.sumline)
 
-    def run_install(self, success=True, pin=None):
+    def run_install(self, success=True, pin=None, args=(), installed_on_failure=False):
         installer = ROOT / 'scripts/install.sh'
         if pin is not None:
             installer = self.base / 'install.sh'
             installer.write_text(re.sub(
                 r'^asset_sha256=.*$', f'asset_sha256={pin}',
                 (ROOT / 'scripts/install.sh').read_text(), flags=re.MULTILINE))
-        result = subprocess.run(['/bin/bash', str(installer)],
+        result = subprocess.run(['/bin/bash', str(installer), *args],
                                 env=self.env, text=True, capture_output=True, timeout=15)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0)
-            self.assertFalse((self.home / '.local/bin/hollis').exists())
+            self.assertEqual((self.home / '.local/bin/hollis').exists(), installed_on_failure)
         self.assertEqual(list(self.tmp.iterdir()), [], 'temporary downloads must be removed')
         return result
 
-    def test_matched_pair_imports_permissions_and_default(self):
-        self.run_install()
+    def test_matched_pair_explicit_all_imports_permissions_and_default(self):
+        self.run_install(args=['--all-bridges'])
         for n in ('hollis', 'hollis-native'):
             link = self.home / '.local/bin' / n
             self.assertTrue(link.is_symlink())
@@ -118,21 +128,57 @@ esac
         log = (self.base / 'calls').read_text()
         self.assertIn(f'--source-digest {COMMIT}', log)
         self.assertIn('--deny-self-hosted-runners', log)
-        self.assertIn('config config set image-bridge Hollis Image - Reference Input v2', log)
-        self.assertEqual(sum(s.startswith('open ') for s in log.splitlines()), 5)
-        imports = self.base / f'state/bridge-imports/{VERSION}'
+        self.assertEqual(json.loads((self.base / 'state/config.json').read_text())['image_bridge'],
+                         'Hollis Image - Reference Input v2')
+        self.assertEqual(sum(s.startswith('open ') for s in log.splitlines()), 9)
+        imports, = (self.base / 'state/bridge-imports').glob('bundle-*')
+        self.assertEqual(len(list(imports.iterdir())), 9)
         self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in imports.iterdir()))
 
-    def test_existing_custom_image_setting_is_preserved(self):
-        self.env['FIXTURE_IMAGE_BRIDGE'] = 'Custom Image'
+    def test_runtime_only_is_default_and_never_opens_or_signs(self):
         self.run_install()
-        self.assertNotIn('config set', (self.base / 'calls').read_text())
+        self.run_install(args=['--runtime-only'])
+        self.assertFalse((self.base / 'state').exists())
+        log = (self.base / 'calls').read_text()
+        self.assertNotIn('shortcuts ', log)
+        self.assertNotIn('open ', log)
+
+    def test_select_text_pair_and_json_only(self):
+        self.run_install(args=['--import', 'on-device', '--import', 'cloud-json'])
+        opened = [Path(row[5:]).name for row in (self.base / 'calls').read_text().splitlines()
+                  if row.startswith('open ')]
+        self.assertCountEqual(opened, ['AFM Bridge - On-Device.shortcut',
+                                       'AFM Bridge JSON - On-Device.shortcut',
+                                       'AFM Bridge JSON - Cloud.shortcut'])
+
+    def test_invalid_selection_stops_before_download(self):
+        for args in (['--import', 'unknown'], ['--import'], ['--runtime-only', '--all-bridges'],
+                     ['--import', 'cloud', '--runtime-only'], ['--all-bridges', '--import', 'image']):
+            self.run_install(False, args=args)
+        self.assertFalse((self.base / 'calls').exists())
+
+    def test_signing_failure_leaves_verified_runtime_and_no_windows(self):
+        self.env['FIXTURE_FAIL_SIGN'] = '1'
+        result = self.run_install(False, args=['--import', 'cloud'], installed_on_failure=True)
+        self.assertIn('runtime is installed', result.stderr)
+        self.assertNotIn('open ', (self.base / 'calls').read_text())
+
+    def test_existing_custom_image_setting_is_preserved(self):
+        self.env['FIXTURE_INSTALLED'] = 'Custom Image'
+        config = self.base / 'state/config.json'
+        config.parent.mkdir(mode=0o700)
+        config.write_text('{"image_bridge":"Custom Image"}')
+        config.chmod(0o600)
+        self.run_install(args=['--import', 'image'])
+        self.assertEqual(config.read_text(), '{"image_bridge":"Custom Image"}')
+        self.assertNotIn('open ', (self.base / 'calls').read_text())
 
     def test_only_current_imports_are_opened(self):
         imports = self.base / f'state/bridge-imports/{VERSION}'; imports.mkdir(parents=True)
         (imports / 'unrelated.shortcut').write_text('preserve')
-        self.run_install()
+        self.run_install(args=['--all-bridges'])
         self.assertNotIn('unrelated.shortcut', (self.base / 'calls').read_text())
+        self.assertEqual((imports / 'unrelated.shortcut').read_text(), 'preserve')
 
     def test_checksum_failure_precedes_execution(self):
         (self.assets / f'hollis-{VERSION}-darwin-arm64.zip').write_bytes(b'corruption')
@@ -195,6 +241,26 @@ esac
             self.assertEqual((old / name).read_text(), 'keep old executable')
             self.assertEqual((dest / name).resolve().parent.name, VERSION)
 
+    def test_bin_dir_cannot_replace_the_active_runtime_with_self_links(self):
+        self.run_install()
+        current = self.home / '.local/share/hollis' / VERSION
+        result = self.run_install(False, args=['--bin-dir', str(current) + '/.'],
+                                  installed_on_failure=True)
+        self.assertIn('runtime directory', result.stderr)
+        for name in ('hollis', 'hollis-native'):
+            self.assertFalse((current / name).is_symlink())
+            self.assertTrue((current / name).is_file())
+
+    def test_bin_dir_cannot_replace_an_older_runtime(self):
+        old = self.home / '.local/share/hollis/0.6.0'
+        old.mkdir(parents=True)
+        for name in ('hollis', 'hollis-native'):
+            (old / name).write_text('keep rollback')
+        result = self.run_install(False, args=['--bin-dir', str(old)])
+        self.assertIn('runtime directory', result.stderr)
+        for name in ('hollis', 'hollis-native'):
+            self.assertEqual((old / name).read_text(), 'keep rollback')
+
     def test_runtime_directory_symlink_is_preserved(self):
         target = self.base / 'existing'; target.mkdir()
         root = self.home / '.local/share/hollis'; root.mkdir(parents=True)
@@ -216,7 +282,7 @@ esac
 
     def test_curl_without_gh_checks_pinned_hash_and_release_sums(self):
         self.without_gh()
-        result = self.run_install(pin=self.sumline.split()[0])
+        result = self.run_install(pin=self.sumline.split()[0], args=['--all-bridges'])
         self.assertIn("GitHub CLI not found: verified the download's SHA-256 checksum; "
                       "install gh for build-provenance verification too.", result.stdout)
         log = (self.base / 'calls').read_text()
@@ -225,7 +291,7 @@ esac
         self.assertIn(f'curl -fsSL {prefix}/SHA256SUMS -o ', log)
         self.assertEqual(sum(line.startswith('curl ') for line in log.splitlines()), 2)
         self.assertNotIn('attestation', log)
-        self.assertEqual(sum(line.startswith('open ') for line in log.splitlines()), 5)
+        self.assertEqual(sum(line.startswith('open ') for line in log.splitlines()), 9)
 
     def test_curl_pinned_hash_mismatch_stops_before_execution(self):
         self.without_gh()

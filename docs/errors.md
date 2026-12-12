@@ -8,6 +8,7 @@ agent schema version remain unchanged.
 
 | Machine code | Meaning | CLI exit | HTTP status | Next action |
 | --- | --- | --- | --- | --- |
+| `chat_route_required` | Stored chat history has no confirmed text destination | 2 | n/a | Review the history locally with `hollis chats show <id>`. To authorize On-Device replay, run `hollis chats set-route <id> --model on-device` |
 | `invalid_json_output` | JSON-object mode received something other than one valid object | 5 | 502 | Clarify with `-s`, or use Local `--schema`; no retry or repair. Shortcut JSON errors include the raw answer in `error.details.raw_response` |
 | `rate_limited` | An advisory PCC reading of limit reached, Shortcuts code 1508, explicit usage-limit text, or likely-limit “can't be completed right now” diagnostic | 5 | 429, no Retry-After | Apple is rate-limiting cloud requests from this Mac. Wait before trying again (this can last hours). No automatic retry or model fallback |
 | `content_refused` | Shortcuts model rejection, code 900 | 5 | 422 | Apple declined this request. Rephrasing may help; retrying will not. |
@@ -37,8 +38,8 @@ agent schema version remain unchanged.
 | `tool_denied` | The MCP call was not explicitly approved | 5 | n/a | The run stops; later calls do not execute |
 | `tool_not_allowlisted` | An automatic MCP call has no current reviewed allow-list entry | 5 | n/a | Review its definition with `hollis mcp tools` and pin it with `hollis mcp allow` |
 | `tool_definition_changed` | An automatic MCP tool no longer matches its reviewed definition pin | 5 | n/a | Review the changed definition before pinning again |
-| `tool_result_too_large` | An MCP result exceeds the hard 1 MiB cap, or still cannot fit with partial results enabled | 5 | n/a | Narrow the request or start a new chat |
-| `tool_result_too_large_for_local` | With partial results off, an MCP result cannot fit Local's next decision | 5 | n/a | Nothing was truncated. The message gives the server, tool, byte count, and `--partial-results` suggestion |
+| `tool_result_too_large` | An MCP result exceeds the hard 1 MiB cap, or still cannot fit with partial results enabled | 5 | n/a | A call may already have taken effect. Check before repeating it. Limit the size of future responses at the server |
+| `tool_result_too_large_for_local` | With partial results off, an MCP result cannot fit Local's next decision | 5 | n/a | The tool returned a result. Check its effect before repeating the request. No excerpt or full-result file was saved |
 | `tool_name_conflict` | Caller and MCP tools share a rendered name | 2 | n/a | Rename the caller tool or select noncolliding servers |
 | `tool_count_limit` | The combined offer exceeds 128, or caller tools exceed 32 | 2 | n/a | Select fewer servers or caller tools; no automatic pruning occurs |
 
@@ -78,7 +79,7 @@ JSON adds `error.suggestion`, even when `--select` requests only answer fields.
 For example:
 
 ```text
-the result from wiki/read was 53472 bytes, too big for Local; nothing was truncated. Re-run with --partial-results to let Local answer from the first part of the result (you will be told how much it saw).
+the result from wiki/read was 53472 bytes, too big for Local; nothing was truncated. The tool returned a result. Check the effect before repeating the request. For future requests, --partial-results lets Local use an excerpt and saves the full result privately.
 ```
 
 Opt-in through `--partial-results` or `config set partial-results on` applies
@@ -198,11 +199,31 @@ complete code blocks are skipped. If all complete blocks are empty, exit 3 says
 prose. Without a complete fence, the whole answer is printed. Exit 7 remains
 reserved for timeouts; `--code` rejects JSON and agent output.
 
-Runtime `auto` tries Cloud once and can try On-Device once **only** after a
-confirmed missing bridge. Rate limits, content refusals, access failures, declines, unknown failures,
-empty output, timeouts, cancellations and crashes stop without a second model
-call. Explicit models never fall back. The plugin chooses a concrete model
-(Cloud by default), so it does not invoke runtime `auto` implicitly.
+Runtime `auto` selects Cloud unless a completed Shortcuts listing establishes
+**before launch** that the Cloud bridge for this operation is absent. Only then
+can it select On-Device. The CLI reports `fallback_reason: shortcut_missing`
+when that alternative answers. An explicit tier stays on that tier.
+
+A failed listing leaves absence unknown. A configured primary reference can
+still be used as an unverified candidate if the transport is present. If only
+On-Device is configured and the list fails, choose `--model on-device`
+explicitly. A duplicate target name blocks that variant with a usage error.
+Resolve the duplicate in Shortcuts and run `hollis doctor`. A server uses
+its startup snapshot, so restart it after changing bridges or configuration.
+
+For JSON requests, a configured workflow keeps its text wire even if a separate
+Dictionary workflow is installed. Hollis checks that the result is one JSON
+object. Without an override, a unique Dictionary workflow can serve JSON even
+when the text workflow is absent. It cannot serve ordinary text.
+
+Once a Shortcut launches, its result is final. A specific missing-workflow
+diagnostic can still return `missing` (CLI exit 3, HTTP 502
+`model_unavailable`). It does not show whether any work took place. An input
+file reported missing by the child is a `shortcut_failed` error, not evidence
+that the workflow is missing. Neither failure launches a second request.
+Rate limits, refusals, empty output, timeouts, cancellations and crashes also
+stop. The plugin normally selects a concrete model and does not invoke
+runtime `auto` implicitly.
 
 After a failed Shortcuts run, macOS unified logs may distinguish
 `WFAskLLMActionErrorDomain` codes 1508, 900 and 1511. Hollis bounds the check to

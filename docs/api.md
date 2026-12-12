@@ -28,6 +28,37 @@ curl -s localhost:1978/v1/responses \
 
 The Responses reply text is at `output[0].content[0].text`. Its `input` may be a string or a message array, with optional `instructions`. `/v1/models` advertises available routes, including `local` when its native helper and Apple model are available. Shortcut tiers depend on their bridges; native local does not. Each route's `capabilities` object includes `max_images`, the most images one request may attach (0 when the route refuses images).
 
+## Predict a route and read the result
+
+An omitted text model and `"model":"auto"` both use the HTTP default. The
+server ignores the CLI's saved model and `HOLLIS_MODEL`. For each operation,
+`auto` chooses Cloud first. It selects On-Device only if discovery confirms
+that the eligible Cloud bridge is absent before launch. A failed list or an
+ambiguous name cannot establish absence. There is no second launch after a
+failure. A concrete model never switches to another route.
+
+`GET /v1/models` keeps the standard `data` rows for ordinary requests.
+`hollis serve` also returns `shortcut_discovery`, a **startup snapshot**.
+Inspect `shortcut_discovery.routes.auto.text` and
+`shortcut_discovery.routes.auto.json_object` separately. For example, an
+On-Device text bridge and a Cloud Dictionary alone can select On-Device for
+text and Cloud for JSON. Choose `"model":"on-device"` to keep either
+operation on that tier. A JSON-only route can appear in the snapshot without
+a text row in `data`.
+
+Each Shortcut policy has `text`, `json_object`, `image_input` and `json_schema`
+entries. `available` and `evidence` describe the observed prerequisites.
+An eligible entry names its candidate `model`, bridge `source`, `output_type`
+and, when applicable, `fallback_from`. An unavailable entry gives a `refused` code.
+A name match cannot verify a workflow's contents or successful inference.
+**Restart `hollis serve` after changing bridges or configuration.**
+
+On success, the top-level `model` in text or JSON Chat Completions and
+Responses identifies the concrete Hollis route that returned the answer.
+Clients that previously expected the literal `auto` in a JSON Chat
+Completions result should keep the request policy separately. This field
+does not identify Apple's underlying backend model.
+
 ## Model capability names
 
 `/v1/models`, `hollis models --json` and `hollis doctor --json` share the
@@ -102,10 +133,13 @@ truncated value.
   nothing is retried. This is complete-only and cannot accompany tools or
   images. Local's existing validation is unchanged: fenced answers are refused.
   Responses also accepts `text:{"format":{"type":"json_object"}}` on Shortcut
-  routes; Local Responses still requires a schema. Both endpoints select the
-  route's `AFM Bridge JSON - <Route>` Dictionary bridge with `public.json`.
-  Missing JSON bridges keep the text behavior and add `json_bridge_hint` to
-  successful output or invalid-output error details. On success Hollis returns
+  routes. Local Responses still requires a schema. By default both endpoints
+  select the route's unique `AFM Bridge JSON - <Route>` Dictionary bridge
+  with `public.json`. If it is absent, a same-tier text bridge can still
+  return a validated object. An explicit text bridge override always keeps
+  its configured workflow and `public.plain-text`, even when a separate
+  Dictionary has a matching name. Both text paths include `json_bridge_hint`
+  on success or in invalid-output error details. On success Hollis returns
   one validated JSON object; invalid output fails explicitly with
   `invalid_json_output`. A request can still fail or return wrong data.
   Shortcut routes do not enforce requested fields, types or values: models may

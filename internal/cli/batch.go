@@ -362,7 +362,11 @@ func (e *hollisBatchExecutor) Execute(ctx context.Context, request batch.Executi
 	if err != nil && !canAttemptAfterDiscoveryFailure(resolved, request.Model) {
 		return batch.ExecutionOutput{}, resolutionCLIError(err)
 	}
-	if err := checkModelAvailable(resolved, request.Model); err != nil {
+	operation := runner.OperationText
+	if request.Kind == batch.ItemImage {
+		operation = runner.OperationImageInput
+	}
+	if err := checkRouteAvailable(runner.RouteRequest{Model: request.Model, Operation: operation, Bridges: resolved, Allowed: []runner.Model{request.Model}}); err != nil {
 		return batch.ExecutionOutput{}, err
 	}
 	applyResolvedRefs(r, resolved)

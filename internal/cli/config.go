@@ -283,29 +283,33 @@ func effectiveModel(cmd *cobra.Command, flagModel, posModel string, hasPosModel 
 // directly because the normal auto strategy may fall back to an on-device
 // tier that did not consume pixels in the measured Shortcuts transport.
 func effectiveModelWithDefault(cmd *cobra.Command, flagModel, posModel string, hasPosModel bool, builtIn runner.Model) (runner.Model, error) {
+	m, _, err := selectRequestModel(cmd, flagModel, posModel, hasPosModel, builtIn, loadConfig)
+	return m, err
+}
+
+// Diagnostics pass a read-only loader and report the same winning policy
+// source that respond uses. Explicit choices never consult a lower priority.
+func selectRequestModel(cmd *cobra.Command, flagModel, posModel string, hasPosModel bool, builtIn runner.Model, readConfig func() (config, error)) (runner.Model, string, error) {
 	if hasPosModel {
-		return runner.Model(posModel), nil
+		return runner.Model(posModel), "command", nil
 	}
 	if cmd.Flags().Changed("model") {
-		return runner.Model(flagModel), nil
+		return runner.Model(flagModel), "command", nil
 	}
 	if value, set := os.LookupEnv("HOLLIS_MODEL"); set {
 		if !runner.Model(value).Valid() {
-			return "", usageErr(errors.New("invalid HOLLIS_MODEL: choose auto, cloud, cloud-pro, on-device, chatgpt, or local"))
+			return "", "", usageErr(errors.New("invalid HOLLIS_MODEL: choose auto, cloud, cloud-pro, on-device, chatgpt, or local"))
 		}
-		return runner.Model(value), nil
+		return runner.Model(value), "environment", nil
 	}
-	c, err := loadConfig()
+	c, err := readConfig()
 	if err != nil {
-		return "", configErr(err)
+		return "", "", configErr(err)
 	}
-	if c.DefaultModel != "" {
-		if c.DefaultModel == string(runner.ModelAuto) && builtIn == runner.ModelCloud {
-			return builtIn, nil
-		}
-		return runner.Model(c.DefaultModel), nil
+	if c.DefaultModel != "" && !(c.DefaultModel == string(runner.ModelAuto) && builtIn == runner.ModelCloud) {
+		return runner.Model(c.DefaultModel), "config", nil
 	}
-	return builtIn, nil
+	return builtIn, "default", nil
 }
 
 func newConfigCmd(flags *rootFlags, _ newRunnerFunc) *cobra.Command {
@@ -358,7 +362,7 @@ func newConfigShowCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return configErr(err)
 			}
-			c, err := loadConfig()
+			c, err := readSetupConfig()
 			if err != nil {
 				return configErr(err)
 			}

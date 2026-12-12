@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 
 	"github.com/kamenxrider/hollis/internal/runner"
@@ -56,6 +55,10 @@ func readSetupConfig() (config, error) {
 
 func observeSetupRoute(ctx context.Context, route string, newRunner newRunnerFunc) (setup.Observations, map[string]any, error) {
 	o, report, err := collectSetupFacts(ctx, route, newRunner)
+	report["selection_source"], report["operation"] = "command", "text"
+	if route == "image" {
+		report["operation"] = "image-generation"
+	}
 	p := setup.Diagnose(o)
 	for key, value := range planRow(p) {
 		report[key] = value
@@ -70,6 +73,10 @@ func collectSetupFacts(ctx context.Context, route string, newRunner newRunnerFun
 	o := setup.Observations{Route: route, Platform: "unknown", Transport: "unknown",
 		Bridge: setup.BridgeFacts{Discovery: "not_attempted"}}
 	report := map[string]any{"route": route, "artifact_verification": "unknown", "inference_tested": false}
+	model := runner.Model(route)
+	if model.Valid() {
+		report["operations"] = cliOperations(model, nil, nil)
+	}
 	major := macosMajorVersion()
 	if major > 0 {
 		o.Platform = "supported"
@@ -85,6 +92,7 @@ func collectSetupFacts(ctx context.Context, route string, newRunner newRunnerFun
 		status, err := probeNativeStatus(ctx, r)
 		o.Native = nativeAvailabilityFacts(r, status, err)
 		report["local"] = localModelRow(status, err)
+		report["operations"] = cliOperations(model, nil, checkedLocalStatus(status, err))
 		if err != nil {
 			return o, report, toCLIError(err)
 		}
@@ -110,17 +118,25 @@ func collectSetupFacts(ctx context.Context, route string, newRunner newRunnerFun
 	}
 	o.Transport = "available"
 	names, err := listInstalledShortcuts(ctx)
+	resolved := runner.ResolveBridges(names, err == nil, major, bridgeOverrides(c))
+	if model.Valid() {
+		report["operations"] = cliOperations(model, resolved, nil)
+	}
 	if err != nil {
 		o.Bridge.Discovery = "failed"
 		return o, report, transportErr(errors.New("could not list Shortcuts; no bridge is proven missing"))
 	}
 	o.Bridge.Discovery = "completed"
 	if route == "image" {
-		o.Bridge.Discovered = slices.Contains(names, o.Bridge.Reference)
+		for _, name := range names {
+			if name == o.Bridge.Reference {
+				o.Bridge.Ambiguous, o.Bridge.Discovered = o.Bridge.Discovered, true
+			}
+		}
 	} else {
-		model := runner.Model(route)
-		rb := runner.ResolveBridges(names, true, major, bridgeOverrides(c))[model]
-		o.Bridge.Reference, o.Bridge.Configured, o.Bridge.Discovered = rb.Ref, c.Bridges[route] != "", rb.Verified
+		rb := resolved[model]
+		o.Bridge.Reference, o.Bridge.Configured, o.Bridge.Discovered = rb.Ref, rb.Configured(), rb.Verified
+		o.Bridge.Ambiguous = rb.Ambiguous
 	}
 	references := []string{o.Bridge.Reference, importNames[route]}
 	if spec, ok := runner.Spec(runner.Model(route)); ok {
@@ -128,7 +144,6 @@ func collectSetupFacts(ctx context.Context, route string, newRunner newRunnerFun
 		references = append(references, spec.JSONBridge.Names...)
 	}
 	warnings := duplicateBridgeWarnings(names, references)
-	resolved := runner.ResolveBridges(names, true, major, bridgeOverrides(c))
 	warnings = append(warnings, missingJSONBridgeWarnings(resolved, []runner.Model{runner.Model(route)}, major)...)
 	if len(warnings) > 0 {
 		report["warnings"] = warnings
@@ -137,5 +152,9 @@ func collectSetupFacts(ctx context.Context, route string, newRunner newRunnerFun
 }
 
 func bridgeFactsRow(b setup.BridgeFacts) map[string]any {
-	return map[string]any{"discovery": b.Discovery, "configured": b.Configured, "reference": b.Reference, "discovered": b.Discovered}
+	row := map[string]any{"discovery": b.Discovery, "configured": b.Configured, "reference": b.Reference, "discovered": b.Discovered}
+	if b.Ambiguous {
+		row["ambiguous"] = true
+	}
+	return row
 }

@@ -27,9 +27,16 @@ const (
 
 // ResolvedBridge is the runtime resolution outcome for one tier.
 type ResolvedBridge struct {
-	// JSONRef is populated only by a successful exact-name discovery.
-	JSONRef            string
-	JSONDiscoveryKnown bool
+	// JSONRef records a unique Dictionary name, independent of permission
+	// to use it. A configured text reference takes priority at dispatch.
+	JSONRef string
+	// Both variants come from the same complete listing. A failed list
+	// leaves absence unknown, even when another route has an override.
+	JSONDiscoveryKnown   bool
+	Ambiguous            bool
+	JSONAmbiguous        bool
+	Unsupported          bool
+	TransportUnavailable bool
 	// Model is the tier this resolution belongs to.
 	Model Model
 	// Ref is the identifier to pass to `shortcuts run`: a name or a UUID.
@@ -66,9 +73,9 @@ type ResolvedBridge struct {
 //     IDs: a real Shortcuts UUID exists only on the Mac that generated it.
 //
 // listOK reports whether `shortcuts list` could run at all. When it could
-// not, verification is impossible and every tier is unavailable. The caller
-// must preserve the list failure rather than treat this as a harmless local
-// configuration state.
+// not, an explicit override remains an unverified candidate. No absence
+// can be inferred from that failure. Duplicate names are ambiguous and
+// cannot be invoked by name.
 //
 // When the listing DID work and no name matched, the tier is unavailable.
 // Trusting a compiled reference because the OS generation matched made
@@ -91,9 +98,9 @@ type ResolvedBridge struct {
 // "unknown": hollis does not trust the compiled placeholder as evidence about
 // the host.
 func ResolveBridges(installed []string, listOK bool, osMajor int, overrides map[Model]string) map[Model]ResolvedBridge {
-	have := map[string]bool{}
+	have := map[string]int{}
 	for _, n := range installed {
-		have[n] = true
+		have[n]++
 	}
 	out := make(map[Model]ResolvedBridge, len(routeOrder))
 	for _, m := range routeOrder {
@@ -106,8 +113,11 @@ func ResolveBridges(installed []string, listOK bool, osMajor int, overrides map[
 		res.JSONDiscoveryKnown = listOK
 		if listOK && (routeSpecs[m].MinOSMajor == 0 || osMajor >= routeSpecs[m].MinOSMajor) {
 			for _, name := range routeSpecs[m].JSONBridge.Names {
-				if have[name] {
-					res.JSONRef = name
+				if count := have[name]; count > 0 {
+					res.JSONAmbiguous = count > 1
+					if !res.JSONAmbiguous {
+						res.JSONRef = name
+					}
 					break
 				}
 			}
@@ -132,20 +142,22 @@ func ResolveBridges(installed []string, listOK bool, osMajor int, overrides map[
 				res.Available = true
 			default:
 				res.Source = SourceConfig
-				res.Available = have[override]
+				res.Ambiguous = have[override] > 1
+				res.Available = have[override] == 1
 				res.Verified = res.Available
-				if have[override] {
+				if have[override] > 0 {
 					res.ListedName = override
 				}
 			}
 		} else if listOK {
 			for _, cand := range routeSpecs[m].BridgeNames {
-				if have[cand] {
+				if count := have[cand]; count > 0 {
 					res.Ref = cand
 					res.Source = SourceList
 					res.ListedName = cand
-					res.Available = true
-					res.Verified = true
+					res.Ambiguous = count > 1
+					res.Available = !res.Ambiguous
+					res.Verified = res.Available
 					break
 				}
 			}
@@ -154,7 +166,8 @@ func ResolveBridges(installed []string, listOK bool, osMajor int, overrides map[
 		// location), so no imported or configured bridge can make it work
 		// there — even a matching name is a hand-made artifact. The OS gate
 		// wins for Pro regardless of how it resolved.
-		if m == ModelCloudPro && (osMajor == 0 || osMajor < MeasuredOSMajor) {
+		if minOS := routeSpecs[m].MinOSMajor; minOS > 0 && osMajor < minOS {
+			res.Unsupported = osMajor != 0
 			res.Available = false
 			res.Verified = false
 		}

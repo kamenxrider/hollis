@@ -123,12 +123,12 @@ func buildAgentContext(rootCmd *cobra.Command) agentContext {
 			ExitCodes:         exitCodeMap(),
 			JSONSchema:        "agent meta schema_version=2; data under results; --select filters declared result fields; unknown field paths are usage errors (exit 2), including for empty results",
 			ErrorSchema:       "{meta:{source,schema_version},error:{code,message,exit_code}}",
-			Models:            "models lists auto and every text route, including unavailable routes; default marks the configured model or auto if unset; available is transport/native availability, not inference proof; readiness, reason_code and reason describe non-generative diagnostics; configured UUIDs may be callable but unverified; --model local limits discovery to native availability",
+			Models:            "models lists auto and every text route, including unavailable routes; default marks the configured model or auto if unset; available is transport/native availability, not inference proof; readiness, reason_code and reason describe non-generative diagnostics; configured UUIDs may be callable but unverified; --model local limits discovery to native availability; operations separates text, JSON object, image input and schema eligibility",
 			EmptyChats:        "empty chats list returns [] with exit 0; agent mode wraps the array under results; no-match chats search returns the not-found error envelope (code missing) with exit 3; next-command hints appear only in human output; a failing search prints the error, then a hint: line, on stderr",
 			ModelDefaults:     "positional model <tier> > explicit --model flag > HOLLIS_MODEL > config model > built-in default; text defaults to auto; with --image, saved auto behaves like unset and defaults to cloud, but explicit flag/positional/environment auto is refused; continuation retains its stored model",
 			TimeoutDefaults:   "--timeout > HOLLIS_TIMEOUT > saved timeout > command default for respond, chat and image generate; durations must be greater than zero and at most 120s; batch plans and HTTP are unchanged; empty or invalid environment values are usage errors unless overridden",
-			Doctor:            "plain doctor is an overview and exits 0 even when routes are unready; JSON/agent reports overview:true, readiness:not_assessed, inference_tested:false and diagnostics; doctor --model <route> is the nonzero readiness gate; availability never proves inference",
-			Fallback:          "auto tries cloud once, then on-device once only for a confirmed missing bridge; rate limits and all other failures stop without another model call",
+			Doctor:            "plain doctor is an overview and exits 0 even when routes are unready; JSON/agent reports overview:true, readiness:not_assessed, inference_tested:false and diagnostics; doctor --model <route> is the nonzero readiness gate; --preview predicts a fresh CLI operation with its selection source and no history or tools; availability never proves inference",
+			Fallback:          "auto selects cloud unless discovery confirms its bridge is absent before launch. Only then can it select on-device. After launch there is no retry or fallback, even on a rate limit",
 			Network:           "HTTP defaults to loopback; remote bind requires --allow-remote plus bearer authentication and an external encrypted tunnel",
 			Local:             "local is explicit and independent of Shortcuts; streaming human text and HTTP SSE only; JSON/agent and batch outputs remain complete; complete usage is Apple-measured; context overflow fails by default; respond --messages and text chat can opt into disclosed context shortening without changing stored history; --retry applies only to final Local answers before output or tool activity, never extra summary calls",
 			Stdout:            "successful command output only",
@@ -216,7 +216,9 @@ func commandSideEffects(command *cobra.Command) []string {
 	case "hollis batch run", "hollis batch resume":
 		return []string{"locks and updates the local batch manifest", "invokes bounded serial Shortcut model runs with the planned concrete model", "writes private result files", "creates and removes private temporary image copies"}
 	case "hollis chat":
-		return []string{"invokes Shortcut or native-local model runs", "with --mcp or --mcp-server on local, attaches selected servers, runs approved MCP tools and closes sessions on exit; --no-mcp prevents attachment", "writes local conversation state after successful turns, including framed MCP results only in the transcript", "explicit image generation writes a private PNG and stores a textual artifact record; pixels are not retained as model context", "optional crop/pad output processing is performed locally after image generation"}
+		return []string{"invokes Shortcut or native-local model runs", "auto tries Cloud first and pins the successful text route. Unresolved auto chats require chats set-route before replay", "image generation uses a separate bridge and may include prior text and a selected reference image", "with --mcp or --mcp-server on local, attaches selected servers, runs approved MCP tools and closes sessions on exit; --no-mcp prevents attachment", "writes local conversation state after successful turns, including framed MCP results only in the transcript", "explicit image generation writes a private PNG and stores a textual artifact record; pixels are not retained as model context", "optional crop/pad output processing is performed locally after image generation"}
+	case "hollis chats set-route":
+		return []string{"sets the future text route of an unresolved auto chat once without inference", "future turns replay stored history to this route. Remote choices require --allow-remote-replay"}
 	case "hollis chats rename":
 		return []string{"updates local conversation metadata"}
 	case "hollis chats delete":
@@ -226,7 +228,7 @@ func commandSideEffects(command *cobra.Command) []string {
 	case "hollis models":
 		return []string{"runs read-only native availability and Shortcuts discovery without inference; --model local skips Shortcuts discovery"}
 	case "hollis doctor":
-		return []string{"runs read-only native availability and Shortcuts discovery without inference; --model limits discovery to the selected route", "human output ends with a suggested next action, without executing it"}
+		return []string{"runs read-only native availability and Shortcuts discovery without inference; --model limits discovery to the selected route", "--preview reads configuration and availability without prompts, chat history or tool connections"}
 	case "hollis setup":
 		return []string{"planning changes nothing and never requests inference", "explicit --import verifies the installed bridge archive against its bundle manifest, signs private copies and opens Add Shortcut windows after confirmation; non-interactive modes require --yes", "sets the bundled image bridge only when image is selected and none is configured; never changes Apple settings"}
 	case "hollis mcp add", "hollis mcp set", "hollis mcp remove", "hollis mcp deny", "hollis mcp mode":

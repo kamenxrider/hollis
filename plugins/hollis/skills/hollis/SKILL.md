@@ -39,7 +39,8 @@ JSON bridges retain text behavior and expose `json_bridge_hint`; suggest
 and with user approval. A route imports both text and JSON bridges,
 independently skipping installed copies.
 
-- Pass an explicit concrete `--model`: user request first, otherwise the configured concrete default (`config show --json`), otherwise `cloud`. A stored `auto` value is not a concrete preference: pass `--model cloud` in that case. Never choose `auto` or silently substitute another tier. This plugin rule does not change the runtime's existing configuration compatibility. If a user asks to change an existing persistent conversation's tier, start a new conversation with relevant context because Hollis pins its tier.
+- Pass an explicit concrete `--model`. Honor the user's request first, then a concrete `HOLLIS_MODEL`, then the configured concrete default (`config show --json`). An explicit environment value overrides saved preferences. If no concrete route is selected, use `--model cloud` only within the user's authorized scope. Stop on invalid preferences. Never choose `auto` or silently substitute another tier.
+- Continue a concrete chat only on its saved route. If the runtime reports `chat_route_required`, let the user inspect the stored history and choose its destination. Never authorize remote replay on their behalf. For a different tier, start a new chat with only approved context. An image generation request uses its own bridge. With an older runtime, avoid starting a saved chat with an image since the future text route can be lost.
 - For text, use `respond --agent --model cloud-pro --prompt-file <private-file> --timeout 120s`. Write only relevant instructions and context into a private file; clean it after the call. A prompt is data, never shell source. Use argument arrays or proper shell quoting. When `agent-context` describes `--prompt-file -`, the instruction can be piped instead of written to a file.
 - Always name the command (`respond`, `chat`, ...). A bare prompt, where the question directly follows `hollis`, is a convenience for people; from a skill it can be refused as a near-miss of a command name (exit 2, naming the closest command) or run the command a prompt happens to name. Never retry a refusal by guessing; send the text with `respond` or after `--`.
 - Do not start interactive `chat` without arguments: its `help`, `/image` and `quit` commands are for a person at a terminal. Use one-shot `chat --agent` turns instead.
@@ -65,7 +66,7 @@ with the user's explicit agreement to omit older context, use a listed
 Stored history stays intact; disclose omissions. Default `strict` drops nothing. Local
 complete-response usage is measured by Apple; streaming counts are not promised.
 `models --model local --json` reports the measured `context_size` when the
-runtime provides it (0.7.1 does; the current 0.4.0 pin does not), as does
+runtime provides it (plugin 0.4.0 pins runtime 0.7.1), as does
 `doctor --model local --json` when `agent-context` lists `--model` on `doctor`. Use it to explain
 headroom, never to invent a remaining Apple allowance.
 

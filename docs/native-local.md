@@ -193,10 +193,10 @@ check is the authority for the returned payload: the helper's echo has already
 lost any duplicate by construction, so a payload fault can only be caught on
 the text the SDK produced. A mismatch, a refusal, a timeout or a
 context-capacity failure reports the existing error and never a partial object.
-A helper that predates guided output
-is refused before the request spawns, with a message to install the matching
-bundle; that refusal is a component mismatch, so it reports `native_protocol`
-with exit 5, the same class as a helper that speaks too new a protocol.
+An incompatible protocol probe stops the request before generation. A helper
+speaking the same protocol can still report a different release in its events.
+Hollis rejects those events with `native_protocol` and exit 5. The helper
+may already have received the input by then. Install the matching bundle.
 
 Structural validity is all this feature establishes. A conforming object is not
 a claim that its content is correct.
@@ -211,8 +211,8 @@ the same class as the CLI's exit 5. Field handling, error codes and examples are
 in [the API guide](api.md#guided-json-output).
 
 Guided output requires helper 0.7.1/protocol 4 matched to the CLI. The helper is
-asked which protocol it speaks before any operation spawns, so an older helper
-costs no inference: it is refused, pointing at the matching bundle.
+asked which protocol it speaks before a request. This probe checks the
+protocol number only. Exact release identity is checked on returned events.
 Pairing the CLI with any other helper release is a
 mismatch for every operation, guided or not; the refusal names the cause instead
 of degrading to plain text. The HTTP server carries the same rule: a startup
@@ -221,7 +221,7 @@ status probe that names another protocol or version is reported as 502
 saying the helper does not match this Hollis version and naming the matching
 bundle. A missing or unavailable helper stays 400 `model_unavailable`, and a
 malformed payload from a matched helper keeps the shared `native_protocol`
-sentence. Nothing reaches inference either way; see
+sentence. The startup refusal prevents inference for that request. See
 [the API guide](api.md#native-local-helper-mismatch).
 
 ## Install the matching helper

@@ -127,8 +127,8 @@ Model tiers: run 'hollis models' to see what resolves on this machine
 config override > installed name; a compiled placeholder UUID is retained only
 as an unverified candidate ('hollis config set bridge <tier> <name-or-uuid>'
 to override).
-Default model: auto (cloud first, then one on-device fallback only for an
-unavailable bridge). Provider limits never retry or fall back.
+By default, auto selects cloud. It can select on-device only if discovery
+confirms the cloud bridge is absent before launch. Hollis never retries a Shortcut.
 Agent mode: add --agent to supported data commands for JSON output + non-interactive mode.
 Native local: --model local uses the Foundation Models SDK on Apple Silicon/macOS 27;
 human terminal output streams, JSON/agent output stays complete.

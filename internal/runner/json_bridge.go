@@ -23,8 +23,8 @@ type BridgeSpec struct {
 
 type jsonOutputKey struct{}
 
-// WithJSONObject selects the Dictionary bridge when positively discovered.
-// Missing JSON bridges retain the text transport; validation belongs to callers.
+// WithJSONObject requests the eligible Dictionary variant. A configured
+// workflow stays on its text wire. Object validation belongs to callers.
 // Context selection keeps concurrent HTTP text and JSON requests independent.
 func WithJSONObject(ctx context.Context) context.Context {
 	return context.WithValue(ctx, jsonOutputKey{}, true)
@@ -33,13 +33,19 @@ func WithJSONObject(ctx context.Context) context.Context {
 // JSONBridgeHint explains the non-inference fallback to an existing text bridge.
 func JSONBridgeHint(r Runner, model Model) string {
 	transport := jsonBridgeTransport(r)
-	if transport == nil || !transport.JSONDiscoveryKnown || transport.JSONBridgeRefs[model] != "" {
+	if transport == nil {
+		return ""
+	}
+	if transport.resolved[model].Configured() {
+		return "Using the configured text bridge for JSON. Hollis checks the answer is one JSON object."
+	}
+	if !transport.JSONDiscoveryKnown || transport.JSONBridgeRefs[model] != "" {
 		return ""
 	}
 	return MissingJSONBridgeHint(model)
 }
 
-// HasJSONBridge reports only a positively discovered Dictionary bridge.
+// HasJSONBridge reports only a Dictionary bridge eligible for this route.
 func HasJSONBridge(r Runner, model Model) bool {
 	transport := jsonBridgeTransport(r)
 	return transport != nil && transport.JSONBridgeRefs[model] != ""

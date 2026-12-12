@@ -75,6 +75,7 @@ type BridgeFacts struct {
 	Configured bool   `json:"configured"`
 	Reference  string `json:"reference"`
 	Discovered bool   `json:"discovered"`
+	Ambiguous  bool   `json:"ambiguous,omitempty"`
 }
 
 type NativeFacts struct {
@@ -195,6 +196,9 @@ func evaluate(o Observations, requireVerified bool) Plan {
 		}
 		if o.Transport != "available" || o.Bridge.Discovery != "completed" {
 			return fail("unknown", "discovery_unknown", "Shortcuts discovery could not establish bridge presence. No bridge is proven missing.", "check_discovery")
+		}
+		if o.Bridge.Ambiguous {
+			return fail("unknown", "ambiguous_bridge", "Several Shortcuts share this bridge name. Resolve the duplicate before use.", "check_discovery")
 		}
 		if !o.Bridge.Discovered {
 			if o.Bridge.Configured {

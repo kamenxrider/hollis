@@ -32,6 +32,8 @@ Open Terminal. Start with Local, which needs no Shortcut import.
    ```bash
    hollis respond --model local "Reply with OK"
    ```
+   Look for `OK`. If it fails, [check Local readiness](docs/selected-route-setup.md)
+   before changing routes.
 
 ## Models
 
@@ -43,8 +45,9 @@ Open Terminal. Start with Local, which needs no Shortcut import.
 | `on-device` | On your Mac, through Shortcuts |
 | `chatgpt` | Apple's ChatGPT extension, through Shortcuts |
 
-The default `auto` tries Cloud, with one On-Device fallback only for a confirmed
-missing bridge. Use `--model local` to keep requests on your Mac.
+The default `auto` prefers Cloud. Use `--model local` to keep requests on
+your Mac. The [development build](docs/releases/unreleased.md) can select
+On-Device if discovery confirms Cloud is absent before launch.
 
 ## Guides
 
@@ -54,6 +57,7 @@ missing bridge. Use `--model local` to keep requests on your Mac.
 - [Privacy: what leaves your machine](docs/privacy.md).
 - [Verification and trust](docs/verification.md).
 - [Release notes](docs/releases/README.md).
+- [Development roadmap](docs/roadmap.md) · [Verification record](EVIDENCE.md) · [Contributing](CONTRIBUTING.md).
 
 <!-- Keep older deep links working. Details now live in the linked guides. -->
 <a id="add-shortcuts"></a><a id="bridge-discovery"></a><a id="clients-listing-is-not-the-same-as-working"></a><a id="cloud-availability-and-limits"></a><a id="compatibility"></a>

@@ -57,6 +57,7 @@ type Message struct {
 	Seq            int64
 	Role           string // system | user | assistant | tool
 	ImageArtifact  bool   // trusted local generation provenance; never inferred from content
+	textResponse   bool   // trusted text completion, even if its body resembles a legacy image record
 	Content        string
 	CreatedAt      string
 }
@@ -845,9 +846,11 @@ func (s *Store) MessageCount(convID string) (int, error) {
 
 // Messages returns all messages of a conversation in seq order.
 func (s *Store) Messages(convID string) ([]Message, error) {
-	rows, err := s.db.Query(`SELECT id, conversation_id, seq, role, content, created_at,
-        CASE WHEN metadata_json = '{"hollis_image_artifact":true}' THEN 1 ELSE 0 END,
-        CASE WHEN metadata_json = '{"hollis_prompt_adjusted":true}' THEN 1 ELSE 0 END
+	return messagesDB(s.db, convID)
+}
+
+func messagesDB(db dbConn, convID string) ([]Message, error) {
+	rows, err := db.QueryContext(context.Background(), `SELECT id, conversation_id, seq, role, content, created_at, COALESCE(metadata_json, '')
         FROM messages WHERE conversation_id = ? ORDER BY seq ASC, id ASC`, convID)
 	if err != nil {
 		return nil, err
@@ -856,9 +859,13 @@ func (s *Store) Messages(convID string) ([]Message, error) {
 	var out []Message
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.CreatedAt, &m.ImageArtifact, &m.PromptAdjusted); err != nil {
+		var metadata string
+		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.CreatedAt, &metadata); err != nil {
 			return nil, err
 		}
+		m.ImageArtifact = metadata == imageArtifactMetadata
+		m.textResponse = metadata == textResponseMetadata
+		m.PromptAdjusted = metadata == `{"hollis_prompt_adjusted":true}`
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -1017,7 +1024,7 @@ func (s *Store) CreateConversationWithToolTurn(model, title string, messages []M
 	}
 	at := time.Now().UTC()
 	ts := at.Format(time.RFC3339Nano)
-	c := Conversation{ID: newID(), Title: title, Model: model, CreatedAt: ts, UpdatedAt: ts}
+	c := Conversation{ID: newID(), Title: title, Model: firstConversationRoute(model, run), CreatedAt: ts, UpdatedAt: ts}
 	err := s.withWriteTx(func(db dbConn) error {
 		if _, err := db.ExecContext(context.Background(), `INSERT INTO conversations (id, title, model, summary, created_at, updated_at, updated_at_ns, archived)
 			VALUES (?, ?, ?, '', ?, ?, ?, 0)`, c.ID, c.Title, c.Model, c.CreatedAt, c.UpdatedAt, at.UnixNano()); err != nil {
@@ -1269,8 +1276,14 @@ func requireAffected(res sql.Result, convID string) error {
 
 // assistantMetadata records provenance from the local execution path, never model text.
 func assistantMetadata(run RunRecord) string {
-	if run.ModelRequested == "image" && strings.HasPrefix(run.ModelUsed, "image:") && run.ExitCode == 0 {
-		return `{"hollis_image_artifact":true}`
+	if run.ExitCode != 0 || run.ErrorClass != "" {
+		return ""
+	}
+	if run.ModelRequested == "image" && strings.HasPrefix(run.ModelUsed, "image:") {
+		return imageArtifactMetadata
+	}
+	if run.ModelRequested != "image" && run.ModelUsed != "" && !strings.HasPrefix(run.ModelUsed, "image:") {
+		return textResponseMetadata
 	}
 	return ""
 }

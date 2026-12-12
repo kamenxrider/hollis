@@ -16,14 +16,17 @@ import (
 )
 
 type boundedToolResult struct {
-	Server     string `json:"server"`
-	Tool       string `json:"tool"`
-	FullBytes  int    `json:"full_bytes"`
-	ShownBytes int    `json:"shown_bytes"`
-	Path       string `json:"path"`
+	Server          string `json:"server"`
+	Tool            string `json:"tool"`
+	FullBytes       int    `json:"full_bytes"`
+	ShownBytes      int    `json:"shown_bytes"`
+	FullResultSaved bool   `json:"full_result_saved"`
+	Path            string `json:"path"`
 }
 
-const partialResultsSuggestion = "Re-run with --partial-results to let Local answer from the first part of the result (you will be told how much it saw)."
+const checkToolEffect = "Check the effect before repeating the request."
+const toolReturnedWarning = "The tool returned a result. " + checkToolEffect
+const partialResultsSuggestion = toolReturnedWarning + " For future requests, --partial-results lets Local use an excerpt and saves the full result privately."
 const localResultTooLargeCode = "tool_result_too_large_for_local"
 
 func resultCapacity(err error) bool {
@@ -64,13 +67,16 @@ func (s *mcpSession) admitResult(tool mcp.Tool, id string, full mcp.Result, admi
 		if err := admit(candidate); err == nil {
 			path, saveErr := saveFullToolResult(full.Text)
 			if saveErr != nil {
-				return original, transportErr(errors.New("could not save the full tool result privately; no excerpt was used"))
+				return original, transportErr(errors.New("could not save the full tool result privately. No excerpt was used. " + toolReturnedWarning))
 			}
-			s.bounded = append(s.bounded, boundedToolResult{tool.Server, tool.Name, len(full.Text), shown, path})
-			if _, err := fmt.Fprintf(s.diagnostic,
-				"note: tool result from %s/%s was %d bytes; Local saw the first %d bytes. Full result saved to %q.\n",
+			s.bounded = append(s.bounded, boundedToolResult{
+				Server: tool.Server, Tool: tool.Name, FullBytes: len(full.Text), ShownBytes: shown,
+				FullResultSaved: true, Path: path,
+			})
+			if _, err := fmt.Fprintf(s.disclosure,
+				"note: tool result from %s/%s was %d bytes. Local saw the first %d bytes (partial result). Full result saved to %q. Deleting a chat leaves this file in place.\n",
 				mcp.EscapeTerminal(tool.Server), mcp.EscapeTerminal(tool.Name), len(full.Text), shown, path); err != nil {
-				return original, transportErr(errors.New("could not disclose the partial tool result"))
+				return original, transportErr(errors.New("could not disclose the partial tool result. Full result saved in the private tool-results directory. " + toolReturnedWarning))
 			}
 			return candidate, nil
 		} else if !resultCapacity(err) {

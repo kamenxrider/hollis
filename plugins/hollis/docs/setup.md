@@ -76,10 +76,11 @@ direct CLI diagnostics: selected Shortcut routes do not require a matched
 helper for route readiness (Cloud may query it for advisory quota).
 Native `local` always needs that match. Guided output
 (`--schema`) and the measured `context_size` diagnostic also require
-the runtime and helper from one bundle, such as 0.7.1 (not the current 0.4.0 pin): check that
+the runtime and helper from one bundle, such as runtime 0.7.1 in plugin 0.4.0. Check that
 `models --model local --json` reports `available: true` with
 `capabilities.guided_output: true`, rather than a protocol number. A mismatched
-helper is refused before inference. Never
+protocol stops the request before generation. A same-protocol release
+mismatch may be detected only after input has reached the helper. Never
 promise those features from the plugin version alone.
 
 ## Where files live

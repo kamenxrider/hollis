@@ -36,6 +36,7 @@ func defaultOpenStore() (*store.Store, error) {
 }
 
 type turnResult struct {
+	ModelRequested runner.Model
 	PromptAdjusted bool
 	Text           string
 	ModelUsed      runner.Model
@@ -64,7 +65,24 @@ func executeTurn(ctx context.Context, history []store.Message, requested runner.
 		defer cancel()
 	}
 
+	// Resolve only text turns, including each new REPL turn. An image-only
+	// session never needs an installed text bridge.
 	r := newRunner()
+	resolved, err := resolveForModel(ctx, func() runner.Runner { return r }, requested)
+	if err != nil && !canAttemptAfterDiscoveryFailure(resolved, requested) {
+		return turnResult{}, store.RunRecord{}, resolutionCLIError(err)
+	}
+	inputImages, _ := ctx.Value(inputImageTurnKey{}).(inputImageTurn)
+	operation := runner.OperationText
+	if len(inputImages.paths) > 0 {
+		operation = runner.OperationImageInput
+	}
+	if err := checkRouteAvailable(runner.RouteRequest{Model: requested, Operation: operation, Bridges: resolved}); err != nil {
+		return turnResult{}, store.RunRecord{}, err
+	}
+	if resolved != nil {
+		applyResolvedRefs(r, resolved)
+	}
 	transcript, contextInfo, err := prepareChatContext(ctx, r, requested, history, prompt)
 	if err != nil {
 		return turnResult{}, store.RunRecord{}, err
@@ -84,7 +102,6 @@ func executeTurn(ctx context.Context, history []store.Message, requested runner.
 	session, _ := ctx.Value(mcpChatSessionKey{}).(*mcpSession)
 	streamOut, streamed := ctx.Value(streamOutputKey{}).(io.Writer)
 	streamed = streamed && requested == runner.ModelLocal && session == nil
-	inputImages, _ := ctx.Value(inputImageTurnKey{}).(inputImageTurn)
 	waiting, _ := ctx.Value(waitingContextKey{}).(waitingConfig)
 	stopWaiting := waiting.start(ctx, requested, streamed)
 	defer stopWaiting()
@@ -159,6 +176,7 @@ func executeTurn(ctx context.Context, history []store.Message, requested runner.
 		return turnResult{}, record, toCLIRequestError(runErr, requested, timeout)
 	}
 	return turnResult{
+		ModelRequested: requested,
 		PromptAdjusted: inputImages.adjusted,
 		Text:           text,
 		ModelUsed:      used,
@@ -168,30 +186,36 @@ func executeTurn(ctx context.Context, history []store.Message, requested runner.
 	}, record, nil
 }
 
-// runTurn executes one existing-conversation turn. The timeout is applied per
+// runTurnResult executes one existing-conversation turn. The timeout is applied per
 // turn, rather than by the caller wrapping one context around the whole REPL.
 func runTurnResult(ctx context.Context, st *store.Store, conv store.Conversation, prompt string, newRunner newRunnerFunc, timeout time.Duration) (turnResult, error) {
+	return runStoredTurn(ctx, st, conv, prompt, newRunner, timeout, false)
+}
+
+func runStoredTurn(ctx context.Context, st *store.Store, conv store.Conversation, prompt string, newRunner newRunnerFunc, timeout time.Duration, localRecall bool) (turnResult, error) {
 	turnCtx := ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		turnCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	unlock, err := st.LockContinuation(turnCtx)
+	unlock, err := lockChat(turnCtx, st)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return turnResult{}, timeoutErr(fmt.Errorf("wait for chat continuation lock: %w", err))
-		}
-		if errors.Is(err, context.Canceled) {
-			return turnResult{}, transportErr(fmt.Errorf("wait for chat continuation lock: %w", err))
-		}
-		return turnResult{}, configErr(fmt.Errorf("serialize chat continuation: %w", err))
+		return turnResult{}, err
 	}
 	defer unlock()
 
-	history, err := st.Messages(conv.ID)
+	history, err := readChatHistory(st, conv)
 	if err != nil {
-		return turnResult{}, configErr(err)
+		return turnResult{}, err
+	}
+	// The CLI always projects history. The in-process recall helper can
+	// inspect local metadata, but never send it through a model transport.
+	if !localRecall {
+		history, err = textReplay(history, conv, prompt)
+		if err != nil {
+			return turnResult{}, err
+		}
 	}
 	result, record, runErr := executeTurn(turnCtx, history, runner.Model(conv.Model), prompt, newRunner, 0)
 	if runErr != nil {
@@ -210,10 +234,12 @@ func runTurnResult(ctx context.Context, st *store.Store, conv store.Conversation
 	return result, nil
 }
 
-// runTurn preserves the small helper used by package tests and callers that
-// only need the response text.
+// runTurn is the in-process recall helper. Command dispatch, including all
+// injected command transports, goes through runTurnResult instead.
 func runTurn(ctx context.Context, st *store.Store, conv store.Conversation, prompt string, newRunner newRunnerFunc, timeout time.Duration) (string, error) {
-	result, err := runTurnResult(ctx, st, conv, prompt, newRunner, timeout)
+	r := newRunner()
+	localRecall := runner.Model(conv.Model) != runner.ModelLocal && !requireRealRunner(r)
+	result, err := runStoredTurn(ctx, st, conv, prompt, func() runner.Runner { return r }, timeout, localRecall)
 	return result.Text, err
 }
 
@@ -290,13 +316,16 @@ func newChatCmdWithImageGenerator(flags *rootFlags, newRunner newRunnerFunc, gen
 			return err
 		}
 		posModel, promptArgs, hasPosModel := splitModelArgs(args)
+		if cmd.Flags().Changed("continue") && strings.TrimSpace(continueID) == "" {
+			return usageErr(errors.New("--continue requires a conversation id"))
+		}
 		if generateImage && ((hasPosModel && posModel == string(runner.ModelLocal)) || (!hasPosModel && cmd.Flags().Changed("model") && modelFlag == string(runner.ModelLocal))) {
-			return usageErr(errors.New("local does not support image generation"))
+			return localImageGenerationError()
 		}
 		if continueID != "" && (hasPosModel || cmd.Flags().Changed("model")) {
 			return usageErr(errors.New("--continue uses the conversation's stored model; do not pass --model or a positional model"))
 		}
-		if continueID == "" && cmd.Flags().Changed("model") && !runner.Model(modelFlag).Valid() {
+		if continueID == "" && !hasPosModel && cmd.Flags().Changed("model") && !runner.Model(modelFlag).Valid() {
 			return usageErr(fmt.Errorf("unknown model %q: choose auto (default), cloud, cloud-pro, on-device, chatgpt, or local", modelFlag))
 		}
 		if len(promptArgs) > 0 {
@@ -324,8 +353,15 @@ With a prompt argument or piped stdin, sends exactly one turn. With no
 argument and a terminal stdin, starts an interactive session; blank lines are
 skipped and Ctrl-D ends it. --continue works in the interactive session too.
 
-Use --continue <id> to extend an existing conversation; otherwise a new
-conversation is created and auto-titled from the first message.
+Use --continue <id> to extend an existing conversation on its saved route.
+For a new chat, auto tries Cloud first and saves the first successful text
+route. An older auto chat or an image-first auto chat needs a one-time choice
+before any replay. Inspect it with hollis chats show <id>, then choose e.g.
+hollis chats set-route <id> --model on-device.
+
+--model selects the future text route. Image generation uses its own bridge
+and sends prior text context plus any selected image reference. Generated
+paths and checksums stay in local recall. Local does not support generation.
 
 Use --generate-image for a one-shot image turn. In an interactive chat,
 /image <prompt> generates an image when --output and either --image-style or
@@ -370,20 +406,39 @@ they do not control Image Playground's native generation canvas.`,
 			}
 			var m runner.Model
 			if continueID == "" {
-				m = runner.ModelAuto
-				if !generateImage {
-					var err error
-					m, err = effectiveModel(cmd, modelFlag, posModel, hasPosModel)
-					if err != nil {
-						return err
-					}
+				m, err = effectiveModel(cmd, modelFlag, posModel, hasPosModel)
+				if err != nil {
+					return err
+				}
+				if generateImage && m == runner.ModelLocal {
+					return localImageGenerationError()
 				}
 				if !m.Valid() {
 					return usageErr(fmt.Errorf("unknown model %q: choose auto (default), cloud, cloud-pro, on-device, chatgpt, or local", m))
 				}
 			}
 
-			// Read and validate the prompt BEFORE creating anything, so an
+			var conv store.Conversation
+			selectedModel := m
+			var st *store.Store
+			if continueID != "" {
+				// An unresolved chat must not wait on stdin or touch an attachment.
+				st, err = openStore()
+				if err != nil {
+					return configErr(err)
+				}
+				defer st.Close()
+				conv, err = st.GetConversation(continueID)
+				if err != nil {
+					return notFoundErr(err)
+				}
+				if err := requireChatRoute(conv); err != nil {
+					return err
+				}
+				selectedModel = runner.Model(conv.Model)
+			}
+
+			// Read and validate the prompt BEFORE creating a new chat, so an
 			// empty prompt never leaves a 0-message conversation behind
 			// (a measured defect: the conversation used to be created first).
 			var prompt string
@@ -425,25 +480,13 @@ they do not control Image Playground's native generation canvas.`,
 				return usageErr(errors.New("image flags on a one-shot chat require --generate-image"))
 			}
 
-			st, err := openStore()
-			if err != nil {
-				return configErr(err)
-			}
-			defer st.Close()
-
-			var conv store.Conversation
-			selectedModel := m
-			if continueID != "" {
-				conv, err = st.GetConversation(continueID)
+			if st == nil {
+				st, err = openStore()
 				if err != nil {
-					return notFoundErr(err)
+					return configErr(err)
 				}
-				selectedModel = runner.Model(conv.Model)
-				if !selectedModel.Valid() {
-					return configErr(fmt.Errorf("conversation %s has unknown stored model %q", conv.ID, conv.Model))
-				}
+				defer st.Close()
 			}
-
 			if mcpOptions.enabled() && selectedModel != runner.ModelLocal {
 				return usageErr(errors.New("MCP tools require model local"))
 			}
@@ -453,6 +496,9 @@ they do not control Image Playground's native generation canvas.`,
 			if len(inputImages) > 0 {
 				if interactive || generateImage || mcpOptions.enabled() {
 					return usageErr(errors.New("--image requires a one-shot text chat without image generation or MCP"))
+				}
+				if err := preflightChatAttachment(requestContext, st, conv, timeout); err != nil {
+					return err
 				}
 				if err := runner.ValidateImageRequest(selectedModel, prompt, inputImages); err != nil {
 					return toCLIError(err)
@@ -472,8 +518,13 @@ they do not control Image Playground's native generation canvas.`,
 				return usageErr(errors.New("JSON and agent chat require a prompt argument or piped stdin"))
 			}
 			if selectedModel == runner.ModelLocal && generateImage {
-				return usageErr(errors.New("local does not support image generation"))
+				return localImageGenerationError()
 			}
+			notes := cmd.ErrOrStderr()
+			if flags.quiet || flags.asJSON {
+				notes = io.Discard
+			}
+			imageOptions.Notes = notes
 			if generateImage {
 				resolved, err := resolveImageBridgeRequest(imageStyle, imageBridge)
 				if err != nil {
@@ -495,20 +546,12 @@ they do not control Image Playground's native generation canvas.`,
 				return writeChatImageResult(cmd, result, conv, flags)
 			}
 
-			// Runtime bridge resolution:
-			// explicit tiers refuse to run when their bridge did not resolve,
-			// and every turn's transport is retargeted at the resolved refs.
-			resolved, err := resolveForModel(requestContext, newRunner, selectedModel)
-			if err != nil && !canAttemptAfterDiscoveryFailure(resolved, selectedModel) {
-				return resolutionCLIError(err)
-			}
-			if err := checkModelAvailable(resolved, selectedModel); err != nil {
-				return err
-			}
-			useRunner := resolvedNewRunnerFunc(newRunner, resolved)
 			turnContext := requestContext
 			turnContext = context.WithValue(turnContext, waitingContextKey{}, waitingForCommand(cmd, flags))
 			if mcpOptions.enabled() {
+				if err := preflightChatAttachment(requestContext, st, conv, timeout); err != nil {
+					return err
+				}
 				session, err = mcpOptions.attach(requestContext, cmd, flags, nil)
 				if err != nil {
 					return err
@@ -535,14 +578,10 @@ they do not control Image Playground's native generation canvas.`,
 			}
 
 			if interactive {
-				notes := cmd.ErrOrStderr()
-				if flags.quiet {
-					notes = io.Discard
-				}
-				return runInteractiveChatWithImages(turnContext, st, string(selectedModel), continueID, useRunner, timeout, imageOptions, cmd.InOrStdin(), cmd.OutOrStdout(), notes)
+				return runInteractiveChatWithImages(turnContext, st, string(selectedModel), continueID, newRunner, timeout, imageOptions, cmd.InOrStdin(), cmd.OutOrStdout(), notes)
 			}
 			if continueID != "" {
-				result, err := runTurnResult(turnContext, st, conv, prompt, useRunner, timeout)
+				result, err := runTurnResult(turnContext, st, conv, prompt, newRunner, timeout)
 				if err != nil {
 					return err
 				}
@@ -552,7 +591,10 @@ they do not control Image Playground's native generation canvas.`,
 				writeChatHuman(cmd, result, conv)
 				return nil
 			}
-			result, conv, err := runFirstTurn(turnContext, st, m, prompt, useRunner, timeout)
+			if m == runner.ModelAuto {
+				fmt.Fprintln(notes, autoChatNotice)
+			}
+			result, conv, err := runFirstTurn(turnContext, st, m, prompt, newRunner, timeout)
 			if err != nil {
 				return err
 			}
@@ -566,7 +608,7 @@ they do not control Image Playground's native generation canvas.`,
 	cmd.Flags().BoolVar(&stream, "stream", false, "Stream native-local human text (default on terminals); --stream=false waits for completion")
 	cmd.Flags().StringArrayVar(&inputImages, "image", nil, "Attach an input PNG/JPEG to this one-shot text chat turn; use an explicit image-capable model")
 	cmd.Flags().BoolVar(&keepPrompt, "keep-prompt", false, "Send original one-image wording without a singular rewrite")
-	cmd.Flags().StringVarP(&modelFlag, "model", "m", string(runner.ModelAuto), "Model for a new conversation: auto (default: cloud first, on-device fallback), cloud, cloud-pro, on-device, chatgpt, or local (see hollis models)")
+	cmd.Flags().StringVarP(&modelFlag, "model", "m", string(runner.ModelAuto), "Future text route for a new chat: auto (Cloud first, pins first text success), cloud, cloud-pro, on-device, chatgpt, or local")
 	cmd.Flags().StringVar(&continueID, "continue", "", "Continue an existing conversation by id")
 	cmd.Flags().DurationVar(&timeout, "timeout", runner.DefaultTimeout, "Per-turn timeout (default 30s, ceiling 120s)")
 	cmd.Flags().BoolVar(&generateImage, "generate-image", false, "Generate an image as this chat turn instead of calling the text model")
@@ -603,9 +645,18 @@ func runInteractiveChatWithImages(ctx context.Context, st *store.Store, model, c
 		if conv, err = st.GetConversation(continueID); err != nil {
 			return notFoundErr(err)
 		}
+		if err := requireChatRoute(conv); err != nil {
+			return err
+		}
+		if model != "" && model != conv.Model {
+			return usageErr(errors.New("the text route changed while opening this chat. Review it before continuing"))
+		}
 		fmt.Fprintf(errOut, "Continuing · %s · %s\n", conv.Model, conv.ID)
 	} else {
 		fmt.Fprintf(errOut, "New chat · %s\n", model)
+		if model == string(runner.ModelAuto) {
+			fmt.Fprintln(errOut, autoChatNotice)
+		}
 	}
 	fmt.Fprintln(errOut, "Type help or /help for commands; Ctrl-D leaves.")
 
@@ -644,7 +695,7 @@ func runInteractiveChatWithImages(ctx context.Context, st *store.Store, model, c
 					return usageErr(errors.New("MCP tools cannot be combined with image generation"))
 				}
 				if model == string(runner.ModelLocal) || conv.Model == string(runner.ModelLocal) {
-					return usageErr(errors.New("local does not support image generation"))
+					return localImageGenerationError()
 				}
 				if imagePrompt == "" {
 					return usageErr(errors.New("interactive /image requires a prompt"))
@@ -656,6 +707,8 @@ func runInteractiveChatWithImages(ctx context.Context, st *store.Store, model, c
 				if resolveErr != nil {
 					return resolveErr
 				}
+				imageOptions.Enabled = true
+				imageOptions.Notes = errOut
 				imageOptions.ResolvedBridge = resolved.Ref
 				imageOptions.ResolvedStyle = resolved.Style
 				if imageTurns > 0 {
@@ -667,6 +720,7 @@ func runInteractiveChatWithImages(ctx context.Context, st *store.Store, model, c
 					imageResult, conv, err = runFirstChatImageTurn(ctx, st, runner.Model(model), imagePrompt, imageOptions)
 					if err == nil {
 						fmt.Fprintf(errOut, "conversation_id: %s\n", conv.ID)
+						writeFutureChatRoute(errOut, conv)
 					}
 				} else {
 					imageResult, err = runChatImageTurn(ctx, st, conv, imagePrompt, imageOptions)
@@ -805,7 +859,7 @@ func readMCPPromptLine(ctx context.Context, rd *bufio.Reader, in io.Reader, limi
 func printChatJSON(cmd *cobra.Command, result turnResult, conv store.Conversation, flags *rootFlags) error {
 	data := map[string]any{
 		"conversation_id": conv.ID,
-		"model_requested": conv.Model,
+		"model_requested": result.ModelRequested,
 		"model_used":      result.ModelUsed,
 		"response":        result.Text,
 	}
@@ -848,7 +902,7 @@ func writeChatHuman(cmd *cobra.Command, result turnResult, conv store.Conversati
 func newChatsCmd(flags *rootFlags, _ newRunnerFunc) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "chats",
-		Short: "Inspect persistent chats (list, search, show, rename, delete)",
+		Short: "Inspect and manage persistent chats (list, search, show, rename, set-route, delete)",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return nil
@@ -870,6 +924,7 @@ func newChatsCmd(flags *rootFlags, _ newRunnerFunc) *cobra.Command {
 	cmd.AddCommand(newChatsSearchCmd(flags))
 	cmd.AddCommand(newChatsShowCmd(flags))
 	cmd.AddCommand(newChatsRenameCmd(flags))
+	cmd.AddCommand(newChatsSetRouteCmd(flags))
 	cmd.AddCommand(newChatsDeleteCmd(flags))
 	return cmd
 }
@@ -1137,7 +1192,13 @@ func newChatsDeleteCmd(flags *rootFlags) *cobra.Command {
 				return configErr(err)
 			}
 			defer st.Close()
-			if err := st.DeleteConversation(args[0]); err != nil {
+			unlock, err := lockChat(cmd.Context(), st)
+			if err != nil {
+				return err
+			}
+			err = st.DeleteConversation(args[0])
+			unlock()
+			if err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					return notFoundErr(err)
 				}

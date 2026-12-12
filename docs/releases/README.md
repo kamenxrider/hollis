@@ -3,6 +3,9 @@
 Runtime and plugin versions are separate. Each release has its own archive and verification evidence.
 Runtime 0.7.1 and plugin 0.4.0 were published separately on 2026-11-16.
 
+[Unreleased changes and qualification](unreleased.md) apply to the development
+tree. Installing the latest published runtime does not include them.
+
 | Version | Status | Notes |
 | --- | --- | --- |
 | Runtime 0.7.1 | Published | [Native availability correction, Homebrew, PDF extraction, local images, tool calling and MCP](v0.7.1.md) |

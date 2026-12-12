@@ -123,7 +123,7 @@ func (s *Server) handleChatJSONObject(w http.ResponseWriter, r *http.Request, re
 		completion.Text = object
 	}
 	result := map[string]any{
-		"id": "chatcmpl-" + randomID(), "object": "chat.completion", "created": time.Now().Unix(), "model": string(model),
+		"id": "chatcmpl-" + randomID(), "object": "chat.completion", "created": time.Now().Unix(), "model": string(completion.Model),
 		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": completion.Text}, "finish_reason": finishReason(completion.Usage, request.Options)}},
 	}
 	if completion.Usage != nil {
@@ -179,9 +179,15 @@ func (s *Server) validateJSONObjectModel(w http.ResponseWriter, name string) (ru
 	if name == "" {
 		model = runner.ModelAuto
 	}
-	if runner.HasJSONBridge(s.Runner, model) ||
-		(model == runner.ModelAuto && (runner.HasJSONBridge(s.Runner, runner.ModelCloud) || runner.HasJSONBridge(s.Runner, runner.ModelOnDevice))) {
-		return model, true
+	if model.Valid() && model != runner.ModelLocal {
+		q := runner.RouteRequest{Model: model, Operation: runner.OperationText, JSON: true}
+		if decision, known := s.shortcutDecision(q); known {
+			if !decision.Available {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "model_unavailable", "the selected model is unavailable")
+				return "", false
+			}
+			return model, true
+		}
 	}
 	return s.validateModel(w, name)
 }

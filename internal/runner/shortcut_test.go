@@ -467,15 +467,16 @@ func TestCanceledRunDoesNotFallback(t *testing.T) {
 }
 
 func TestAutoFallbackPolicy(t *testing.T) {
-	for _, mode := range []string{"missing"} {
-		r, dir := runnerWithFake(t, mode)
-		// Both tiers report the same recognized failure. The strategy must
-		// stop at exactly two spawns, never a retry loop.
-		_, _, _ = r.Run(context.Background(), ModelAuto, "hello")
-		count, _ := os.ReadFile(dir + "/count.txt")
-		if strings.TrimSpace(string(count)) != "2" {
-			t.Fatalf("mode %s spawn count=%q, want two", mode, count)
-		}
+	// The missing-workflow diagnostic arrives after the child started. It
+	// can classify that failure but cannot justify a second launch.
+	r, dir := runnerWithFake(t, "missing")
+	_, used, fallback, err := r.RunWithFallback(t.Context(), ModelAuto, "hello")
+	var classified *Error
+	if !errors.As(err, &classified) || classified.Kind != KindShortcutMissing || used != ModelCloud || fallback.Used {
+		t.Fatalf("used=%s fallback=%+v err=%v, want the original missing-workflow failure", used, fallback, err)
+	}
+	if count, _ := os.ReadFile(dir + "/count.txt"); strings.TrimSpace(string(count)) != "1" {
+		t.Fatalf("missing workflow spawn count=%q, want one", count)
 	}
 	for _, mode := range []string{"rate", "generic", "empty", "whitespace", "usage", "sigabrt", "sigterm"} {
 		r, dir := runnerWithFake(t, mode)
@@ -537,29 +538,28 @@ func TestAutoUsesPrimaryWithoutFallback(t *testing.T) {
 	}
 }
 
-func TestAutoFallsBackToOnDevice(t *testing.T) {
+func TestAutoStopsAfterPrimaryDisappears(t *testing.T) {
+	// This fixture would succeed on a second launch. A post-launch error
+	// must be returned even if the alternative might succeed.
 	r, dir := runnerWithFake(t, "fail-once")
-	got, _, err := r.Run(context.Background(), ModelAuto, "hello")
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if got != "hello" {
-		t.Fatalf("auto fallback round-trip mismatch: %q", got)
+	got, used, err := r.Run(t.Context(), ModelAuto, "hello")
+	var classified *Error
+	if got != "" || !errors.As(err, &classified) || classified.Kind != KindShortcutMissing || classified.ExitCode != 1 || used != ModelCloud {
+		t.Fatalf("got=%q used=%s err=%v, want the first missing-workflow error", got, used, err)
 	}
 	count, _ := os.ReadFile(dir + "/count.txt")
-	if strings.TrimSpace(string(count)) != "2" {
-		t.Fatalf("spawn count = %s, want 2 (cloud then on-device)", count)
+	if strings.TrimSpace(string(count)) != "1" {
+		t.Fatalf("spawn count = %s, want only cloud", count)
 	}
-	// The second (fallback) invocation must reference the on-device UUID.
 	argv, _ := os.ReadFile(dir + "/argv.txt")
-	if !strings.Contains(string(argv), BridgeUUIDOnDevice) {
-		t.Fatalf("fallback argv missing on-device UUID: %q", string(argv))
+	if !strings.Contains(string(argv), BridgeUUIDCloud) || strings.Contains(string(argv), BridgeUUIDOnDevice) {
+		t.Fatalf("unexpected transport argv: %q", string(argv))
 	}
 }
 
 func TestAutoSkipsUndiscoveredCloudWithoutSpawningIt(t *testing.T) {
 	r, dir := runnerWithFake(t, "echo")
-	r.BridgeRefs = map[Model]string{ModelOnDevice: "verified-on-device"}
+	r.SetResolvedBridges(ResolveBridges([]string{"verified-on-device"}, true, 27, map[Model]string{ModelOnDevice: "verified-on-device"}))
 	got, used, fallback, err := r.RunWithFallback(context.Background(), ModelAuto, "hello")
 	if err != nil || got != "hello" || used != ModelOnDevice {
 		t.Fatalf("got=%q used=%s fallback=%+v err=%v", got, used, fallback, err)
@@ -587,8 +587,15 @@ func TestAutoReportsTheTierThatServed(t *testing.T) {
 	}
 
 	r, _ = runnerWithFake(t, "fail-once")
-	if _, used, err := r.Run(context.Background(), ModelAuto, "hi"); err != nil || used != ModelOnDevice {
-		t.Fatalf("auto fallback: used = %q, err = %v; want on-device", used, err)
+	var classified *Error
+	if _, used, err := r.Run(t.Context(), ModelAuto, "hi"); !errors.As(err, &classified) || classified.Kind != KindShortcutMissing || used != ModelCloud {
+		t.Fatalf("auto after launch: used = %q, err = %v; want cloud failure", used, err)
+	}
+
+	r, _ = runnerWithFake(t, "echo")
+	r.SetResolvedBridges(ResolveBridges([]string{"AFM Bridge - On-Device"}, true, 27, nil))
+	if _, used, err := r.Run(t.Context(), ModelAuto, "hi"); err != nil || used != ModelOnDevice {
+		t.Fatalf("preflight alternative: used = %q, err = %v; want on-device", used, err)
 	}
 
 	// Explicit tiers always report themselves.

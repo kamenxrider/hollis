@@ -16,6 +16,10 @@ import (
 type ConversationMessage struct {
 	Role    string
 	Content string
+	// A stored chat has an authoritative artifact bit. Never interpret
+	// ordinary stored assistant text as a CLI or HTTP generation record.
+	FromStore     bool
+	ImageArtifact bool
 }
 
 const (
@@ -54,7 +58,12 @@ func renderConversationPrompt(messages []ConversationMessage) string {
 	filtered := make([]ConversationMessage, 0, len(messages))
 	removedArtifact := false
 	for _, message := range messages {
-		if message.Role == "assistant" {
+		if message.FromStore {
+			if message.ImageArtifact {
+				removedArtifact = true
+				continue
+			}
+		} else if message.Role == "assistant" {
 			if isCLIGenerationArtifact(message.Content) {
 				removedArtifact = true
 				continue

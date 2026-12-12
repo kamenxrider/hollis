@@ -178,7 +178,7 @@ type mcpSession struct {
 	partialResults bool
 	boundResults   bool
 	bounded        []boundedToolResult
-	diagnostic     io.Writer
+	disclosure     io.Writer
 }
 
 func (f *mcpFlags) attach(ctx context.Context, cmd *cobra.Command, flags *rootFlags, callers []runner.Tool) (*mcpSession, error) {
@@ -207,9 +207,14 @@ func (f *mcpFlags) attach(ctx context.Context, cmd *cobra.Command, flags *rootFl
 	}
 	session := &mcpSession{manager: manager, tools: map[string]mcp.Tool{}, calls: []mcpCallAudit{}, dispositions: []mcpDisposition{}}
 	session.partialResults = partial
-	session.diagnostic = cmd.ErrOrStderr()
+	diagnostic := cmd.ErrOrStderr()
+	session.disclosure = diagnostic
 	if flags.quiet {
-		session.diagnostic = io.Discard
+		diagnostic = io.Discard
+		// Human output has no machine receipt for excerpts and saved files.
+		if flags.asJSON {
+			session.disclosure = io.Discard
+		}
 	}
 	ok := false
 	defer func() {
@@ -246,11 +251,11 @@ func (f *mcpFlags) attach(ctx context.Context, cmd *cobra.Command, flags *rootFl
 		session.tools[tool.Rendered] = tool
 	}
 	for _, status := range manager.Servers() {
-		fmt.Fprintf(session.diagnostic, "MCP %s: %d offered, %d unsupported, %d excluded by SDK, %d filtered out (approval %s)\n",
+		fmt.Fprintf(diagnostic, "MCP %s: %d offered, %d unsupported, %d excluded by SDK, %d filtered out (approval %s)\n",
 			status.Name, status.ToolsOffered, status.ToolsUnsupported, status.ToolsExcluded, status.ToolsFiltered, status.Approval)
 		for _, tool := range manager.ServerTools(status.Name) {
 			if tool.Tier == mcp.TierUnsupported && !tool.Filtered {
-				fmt.Fprintf(session.diagnostic, "MCP unsupported %s/%s: %s\n", status.Name, mcp.EscapeTerminal(tool.Name), mcp.EscapeTerminal(tool.Reason))
+				fmt.Fprintf(diagnostic, "MCP unsupported %s/%s: %s\n", status.Name, mcp.EscapeTerminal(tool.Name), mcp.EscapeTerminal(tool.Reason))
 			}
 		}
 	}
@@ -352,6 +357,9 @@ func (s *mcpSession) ExecuteTools(ctx context.Context, calls []runner.ToolCall, 
 		disposition.Executed = record.Executed // A dispatch attempt, not confirmed transmission.
 		if err != nil {
 			disposition.State = "failed"
+			if record.Executed && record.ErrorCode == mcp.CodeResultTooLarge {
+				err = fmt.Errorf("Hollis attempted the tool call. %s %w", checkToolEffect, err)
+			}
 			return execution, mcpCLIError(err)
 		}
 		disposition.State = "completed"
@@ -391,7 +399,7 @@ func (s *mcpSession) run(ctx context.Context, r runner.Runner, messages []store.
 	var classified *cliError
 	var loopError *runner.Error
 	if errors.As(err, &loopError) && loopError.Kind == runner.KindContextCapacity && len(s.calls) > callStart {
-		err = executionErr(string(mcp.CodeResultTooLarge), toCLIError(err).Error())
+		err = executionErr(string(mcp.CodeResultTooLarge), toolReturnedWarning+" "+toCLIError(err).Error())
 	}
 	if err != nil && !errors.As(err, &classified) {
 		err = toCLIError(err)
