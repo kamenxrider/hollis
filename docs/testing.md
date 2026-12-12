@@ -23,6 +23,21 @@ and historical run receipts are maintained separately and are not distributed.
 Synthetic privacy canaries in tests are fabricated values used to verify that
 errors do not disclose request data.
 
+## Qualifying Shortcut JSON
+
+First exercise malformed objects, duplicates, wrong types, missing and extra
+keys, wrong values, valid answers and conflicting inputs with synthetic
+runners. Verify that invalid input makes zero calls, a rejected answer makes
+one call, and validation details contain no answer or unexpected key.
+
+For an authorized live check, fix the build, inputs and success criteria in
+advance. Run a small series across strings, booleans and integers separately
+from the existing end-to-end checks. Preview each route, use isolated state,
+space requests out, and stop on rate limits or uncertain transport. Score each
+attempt once against an independent answer. Report both totals separately.
+Retain only the build digest, timing, route, result and safe diagnostic fields.
+Keep earlier failures visible even when a later run passes.
+
 ## Copyable job recipes
 
 `go test ./internal/cli -run TestExamplesRecipes` extracts every

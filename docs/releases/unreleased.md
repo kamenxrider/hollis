@@ -4,6 +4,17 @@
 The pinned installer still downloads the published runtime. New CLI behavior
 requires a build from this source.
 
+## Check Shortcut JSON before using it
+
+Use [local validation](../cli.md#check-fields-and-values-locally) to reject
+unexpected fields and types with `--validate-schema` or check known answers
+with `--expect-json`. Chat Completions and Responses accept the same checks
+through `hollis_validation`. Failures identify the stage and reason without
+returning the answer. Default JSON validation, model instructions and Local
+guided output are unchanged. The CLI now respects `--quiet` for the
+missing JSON bridge hint on stderr. These checks detect mistakes and cannot
+guarantee that a model will produce the right result.
+
 ## Before continuing an older conversation
 
 Review stored messages with `hollis chats show CHAT_ID`. If the saved model
@@ -36,7 +47,7 @@ paths and checksums remain available locally and are omitted from text replay.
 
 ## Qualification
 
-### Development check on 12 December 2026
+### Initial development check on 12 December 2026
 
 These observations apply to a local Apple-silicon build on macOS 27.3.
 The development bundle and the published runtime both identify as 0.7.1.

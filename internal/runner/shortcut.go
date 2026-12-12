@@ -275,7 +275,7 @@ func readValidatedImage(path string) ([]byte, error) {
 	if lstat.Mode()&os.ModeSymlink != 0 || !lstat.Mode().IsRegular() {
 		return nil, errors.New("image path must be a direct regular file")
 	}
-	file, err := openDirectImage(path)
+	file, err := OpenDirectInput(path)
 	if err != nil {
 		return nil, fmt.Errorf("open direct file: %w", err)
 	}
@@ -338,9 +338,10 @@ func readValidatedImage(path string) ([]byte, error) {
 	return contents, nil
 }
 
-// openDirectImage asks the macOS kernel to reject symlinks in every component
-// during the open itself. No separate parent check can race with that open.
-func openDirectImage(path string) (*os.File, error) {
+// OpenDirectInput asks the macOS kernel to reject symlinks in every component
+// during the open itself. Callers must verify the opened file is regular
+// before reading it and close the returned descriptor.
+func OpenDirectInput(path string) (*os.File, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err

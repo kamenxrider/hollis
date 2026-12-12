@@ -39,6 +39,12 @@ NEEDS_NEW_RUNTIME = {
 if LOCK_VERSION == "0.7.1":
     NEEDS_NEW_RUNTIME = {}
 
+VALIDATION_GATES = {
+    f"respond --{flag}": "`agent-context` lists `--format`, `--validate-schema` and `--expect-json` on `respond`"
+    for flag in ("validate-schema", "expect-json")
+}
+NEEDS_NEW_RUNTIME.update(VALIDATION_GATES)
+
 ROOT_FLAGS = {"agent", "help", "json", "no-input", "quiet", "select", "version"}
 # Forward-compatible instructions must remain gated until the runtime exposes them.
 PENDING_FLAGS = {"setup": {"import"}}
@@ -300,7 +306,7 @@ class SkillCommandTests(unittest.TestCase):
 class Runtime071CommandTests(SkillCommandTests):
     """Keep 0.7.1 instructions valid while the CLI evolves independently."""
     contract = PINNED.with_name("agent-context-0.7.1.json")
-    gates = {}
+    gates = VALIDATION_GATES
 
     def test_ungated_instructions_are_caught(self):
         self.assertEqual(
@@ -328,8 +334,11 @@ class Runtime071CommandTests(SkillCommandTests):
         # frozen record or let skills use them without a capability check.
         self.assertNotIn("preview", self.pinned["doctor"])
         self.assertNotIn("chats set-route", self.pinned)
+        validation = {"validate-schema", "expect-json"}
+        self.assertTrue(validation.isdisjoint(self.pinned["respond"]))
         expected = {
             **self.pinned,
+            "respond": self.pinned["respond"] | validation,
             "doctor": self.pinned["doctor"] | {"preview"},
             "chats set-route": {
                 "agent", "allow-remote-replay", "help", "json", "model",
@@ -339,6 +348,10 @@ class Runtime071CommandTests(SkillCommandTests):
         self.assertEqual(expected, self.current)
 
     def test_development_features_need_a_new_runtime(self):
+        for flag in ("validate-schema", "expect-json"):
+            self.assertEqual(self.new_runtime_needs(
+                "respond", ["--format", "json", "--" + flag, "input.json"], set()),
+                {"respond --" + flag})
         self.assertEqual(self.new_runtime_needs("doctor", ["--preview", "text"], set()),
                          {"doctor --preview"})
         self.assertIn("chats set-route", self.new_runtime_needs(

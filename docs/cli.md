@@ -41,7 +41,7 @@ Hollis trims outer whitespace. One whole fenced block, opened with exactly
 ` ```json ` or ` ``` ` (without the spaces shown here), is unwrapped only if
 its entire content is an object. Surrounding prose, arrays, null, malformed
 JSON and empty output fail with exit 5, `invalid_json_output`. No fields are
-repaired and no retry is made. Machine errors preserve the original text at
+repaired and no retry is made. By default machine errors preserve the original text at
 `error.details.raw_response`; handle it as untrusted, potentially private data.
 The exact error is: “The model did not return a valid JSON object. Use -s to
 clarify the required object, or use --model local --schema for guided output.
@@ -51,6 +51,46 @@ excerpt of at most 120 characters; machine errors retain the complete raw text.
 This is complete-only and cannot accompany `--stream`, `--code`, `--schema`,
 tools, `--count-tokens` or images. Local refuses `--format json` with exit 2:
 use `--model local --schema <file>` for native guided output.
+
+### Check fields and values locally
+
+The development CLI offers two optional checks for Shortcut JSON. Use
+`--validate-schema FILE` to enforce the [supported schema subset](native-local.md#guided-output).
+Use `--expect-json FILE` when you can compute or look up the correct object
+independently. Either check works alone. A schema can verify that `total`
+is an integer. It takes an independent check to catch the wrong integer.
+Schema-only checks use the same binary64 arithmetic as Local, so very close
+numbers can round to the same value during type or range checks. Use an
+exact expectation or a decimal string when those differences matter.
+
+For example, save this as `schema.json` and save `{"total":5}` as `expected.json`.
+
+```json
+{"type":"object","properties":{"total":{"type":"integer"}},"required":["total"],"additionalProperties":false}
+```
+
+```sh
+hollis respond --model cloud --format json --json \
+  --validate-schema schema.json --expect-json expected.json \
+  'Return the sum of two and three as a JSON object with one integer field named total.'
+```
+
+Use regular files up to 64 KiB each. Symlinks and stdin are refused. Hollis
+rejects invalid files and conflicting checks before inference with exit 2.
+Neither file is sent to the model. Describe the desired output in the prompt.
+
+After generation Hollis checks the object, then the schema, then the expected
+values. Duplicate keys, invalid Unicode and nesting deeper than 64 levels fail
+these checks. Object key order and spacing are immaterial. Array order, JSON
+types and number spelling must match the expected object exactly. For example,
+`5`, `5.0` and `"5"` differ. Hollis returns the validated text unchanged apart
+from the usual whitespace and fence handling.
+
+A failed check exits 5 with `invalid_json_output`. Instead of an answer or
+excerpt, machine errors include `error.details.validation` with a stage,
+reason and JSON pointer. See [error details](errors.md#json-validation-details).
+Hollis makes one attempt and never substitutes the expected answer. In this
+mode, failed Shortcuts also omit Apple output excerpts from diagnostics.
 
 ## Import and bridge warnings
 

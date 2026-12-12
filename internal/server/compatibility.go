@@ -101,7 +101,7 @@ func (s *Server) handleChatJSONObject(w http.ResponseWriter, r *http.Request, re
 	if local {
 		completion, ok = s.completePrepared(r.Context(), w, model, prepared)
 	} else {
-		completion, ok = s.completeShortcutJSONObject(r, w, model, prepared.Prompt)
+		completion, ok = s.completeShortcutJSONObject(r, w, model, prepared.Prompt, request.Validation.check)
 	}
 	if !ok {
 		return
@@ -114,13 +114,6 @@ func (s *Server) handleChatJSONObject(w http.ResponseWriter, r *http.Request, re
 			writeAPIError(w, http.StatusBadGateway, "server_error", "invalid_json_output", "Local did not return a valid JSON object; no partial output was returned")
 			return
 		}
-	} else {
-		object, valid := jsonoutput.Object(completion.Text)
-		if !valid {
-			writeJSONObjectError(w, completion.Text)
-			return
-		}
-		completion.Text = object
 	}
 	result := map[string]any{
 		"id": "chatcmpl-" + randomID(), "object": "chat.completion", "created": time.Now().Unix(), "model": string(completion.Model),
@@ -147,7 +140,7 @@ func writeJSONObjectError(w http.ResponseWriter, raw string, hints ...string) {
 	}})
 }
 
-func (s *Server) completeShortcutJSONObject(r *http.Request, w http.ResponseWriter, model runner.Model, prompt string) (runner.Completion, bool) {
+func (s *Server) completeShortcutJSONObject(r *http.Request, w http.ResponseWriter, model runner.Model, prompt string, validation *runner.JSONValidation) (runner.Completion, bool) {
 	release, ok := s.acquireCapacity(w)
 	if !ok {
 		return runner.Completion{}, false
@@ -156,22 +149,29 @@ func (s *Server) completeShortcutJSONObject(r *http.Request, w http.ResponseWrit
 	ctx, cancel := context.WithTimeout(r.Context(), runner.MaxTimeout)
 	defer cancel()
 	text, used, err := s.Runner.Run(runner.WithJSONObject(ctx), model, prompt)
-	hint := runner.JSONBridgeHint(s.Runner, used)
+	candidate := text
 	var classified *runner.Error
 	if errors.As(err, &classified) && classified.Kind == runner.KindNoOutput {
-		writeJSONObjectError(w, text, hint)
+		// Treat any accompanying diagnostics as absent output. Preserve the
+		// original text only for the legacy, unvalidated error response.
+		candidate = ""
+	} else if err != nil {
+		if validation != nil {
+			err = runner.PrivateJSONRequestError(err)
+		}
+		writeRunResult(w, model, text, used, err)
 		return runner.Completion{}, false
 	}
-	text, used, ok = writeRunResult(w, model, text, used, err)
-	if ok {
-		object, valid := jsonoutput.Object(text)
-		if !valid {
-			writeJSONObjectError(w, text, hint)
-			return runner.Completion{}, false
+	object, failure := validation.Check(candidate)
+	if failure != nil {
+		if validation != nil {
+			writeJSONValidationFailure(w, used, failure)
+		} else {
+			writeJSONObjectError(w, text, runner.JSONBridgeHint(s.Runner, used))
 		}
-		text = object
+		return runner.Completion{}, false
 	}
-	return runner.Completion{Text: text, Model: used}, ok
+	return runner.Completion{Text: object, Model: used}, true
 }
 
 func (s *Server) validateJSONObjectModel(w http.ResponseWriter, name string) (runner.Model, bool) {
@@ -229,7 +229,7 @@ func (s *Server) handleResponsesJSONObject(w http.ResponseWriter, r *http.Reques
 	if !ok || !validatePrompt(w, prepared.Prompt) {
 		return
 	}
-	completion, ok := s.completeShortcutJSONObject(r, w, model, prepared.Prompt)
+	completion, ok := s.completeShortcutJSONObject(r, w, model, prepared.Prompt, request.Validation.check)
 	if !ok {
 		return
 	}

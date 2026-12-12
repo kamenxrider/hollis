@@ -459,7 +459,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request.Options = options
-	if jsonObjectFormat(request.ResponseFormat) {
+	jsonObject := jsonObjectFormat(request.ResponseFormat)
+	if !request.Validation.supported(w, request.Model, jsonObject) {
+		return
+	}
+	if jsonObject {
 		s.handleChatJSONObject(w, r, request)
 		return
 	}
@@ -535,7 +539,11 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request.Options = options
-	if responsesJSONObject(request.Text) {
+	jsonObject := responsesJSONObject(request.Text)
+	if !request.Validation.supported(w, request.Model, jsonObject) {
+		return
+	}
+	if jsonObject {
 		s.handleResponsesJSONObject(w, r, request)
 		return
 	}
@@ -710,8 +718,11 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, destination any) bool
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(destination); err != nil {
 		var tooLarge *http.MaxBytesError
+		var validationErr *requestValidationError
 		if errors.As(err, &tooLarge) {
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "context_too_large", "request body exceeds 8 MiB")
+		} else if errors.As(err, &validationErr) {
+			writeRequestValidationError(w, validationErr)
 		} else if strings.Contains(err.Error(), "unknown field") {
 			writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "unsupported_parameter", "request contains an unsupported parameter")
 		} else {

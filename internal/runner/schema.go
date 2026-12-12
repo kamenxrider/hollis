@@ -229,6 +229,10 @@ func decodeSchemaValue(decoder *json.Decoder, subject, path string) (schemaValue
 	return decodeJSONValue(decoder, subject, path, false)
 }
 
+var errDuplicateObjectKey = errors.New("duplicate object key")
+
+// An empty subject suppresses diagnostic paths. Validation must not report
+// model-supplied keys or copy a long untrusted prefix for every array item.
 func decodeJSONValue(decoder *json.Decoder, subject, path string, exactNumbers bool) (schemaValue, error) {
 	token, err := decoder.Token()
 	if err != nil {
@@ -267,10 +271,17 @@ func decodeJSONValue(decoder *json.Decoder, subject, path string, exactNumbers b
 				return schemaValue{}, errors.New("unsupported JSON object key")
 			}
 			if _, duplicate := fields[key]; duplicate {
+				if subject == "" {
+					return schemaValue{}, errDuplicateObjectKey
+				}
 				return schemaValue{}, &SchemaError{Pointer: pointer(path, key),
 					Reason: subject + " must not repeat an object key"}
 			}
-			child, err := decodeJSONValue(decoder, subject, pointer(path, key), exactNumbers)
+			childPath := ""
+			if subject != "" {
+				childPath = pointer(path, key)
+			}
+			child, err := decodeJSONValue(decoder, subject, childPath, exactNumbers)
 			if err != nil {
 				return schemaValue{}, err
 			}
@@ -283,7 +294,11 @@ func decodeJSONValue(decoder *json.Decoder, subject, path string, exactNumbers b
 	case '[':
 		var items []schemaValue
 		for index := 0; decoder.More(); index++ {
-			child, err := decodeJSONValue(decoder, subject, path+"/"+strconv.Itoa(index), exactNumbers)
+			childPath := ""
+			if subject != "" {
+				childPath = path + "/" + strconv.Itoa(index)
+			}
+			child, err := decodeJSONValue(decoder, subject, childPath, exactNumbers)
 			if err != nil {
 				return schemaValue{}, err
 			}

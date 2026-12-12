@@ -129,8 +129,8 @@ truncated value.
   an exact opening of three backticks, optionally followed by `json`, is
   unwrapped only when its content is an object. Surrounding prose, arrays,
   malformed JSON and empty output are **502** `invalid_json_output`, with the
-  original answer in `error.details.raw_response`. No fields are repaired and
-  nothing is retried. This is complete-only and cannot accompany tools or
+  original answer in `error.details.raw_response` by default. No fields are
+  repaired and nothing is retried. This is complete-only and cannot accompany tools or
   images. Local's existing validation is unchanged: fenced answers are refused.
   Responses also accepts `text:{"format":{"type":"json_object"}}` on Shortcut
   routes. Local Responses still requires a schema. By default both endpoints
@@ -139,7 +139,7 @@ truncated value.
   return a validated object. An explicit text bridge override always keeps
   its configured workflow and `public.plain-text`, even when a separate
   Dictionary has a matching name. Both text paths include `json_bridge_hint`
-  on success or in invalid-output error details. On success Hollis returns
+  on success or in default invalid-output error details. On success Hollis returns
   one validated JSON object; invalid output fails explicitly with
   `invalid_json_output`. A request can still fail or return wrong data.
   Shortcut routes do not enforce requested fields, types or values: models may
@@ -150,6 +150,18 @@ truncated value.
   Financial or exact-decimal callers should use decimal strings or round explicitly.
   `guided_output` capabilities continue to
   describe native schema enforcement, not this instruction-and-validation mode.
+- On Shortcut routes both endpoints support the optional top-level Hollis
+  extension `hollis_validation` with `json_object`. Supply `schema`, `expected`
+  or both as objects, each up to 64 KiB. For example, add
+  `"hollis_validation":{"expected":{"total":5}}` to check a known result.
+  Chat Completions uses `response_format` and Responses uses `text.format`.
+  The server applies the [CLI comparison rules](cli.md#check-fields-and-values-locally)
+  after generation. These documents stay out of the model input. The caller
+  still sends them to the Hollis server. Invalid or conflicting checks,
+  repeated or unknown validation fields and unsupported modes fail with
+  **400** before inference. A failed output check returns **502**
+  `invalid_json_output` with [validation details](errors.md#json-validation-details)
+  and no raw answer. The success response retains its usual shape.
 - Unknown fields inside `response_format`, `json_schema`, `text` or `format` are
   refused with **400** `unsupported_parameter`; the top level already rejects
   unknown fields.
@@ -282,7 +294,8 @@ hours; 900 is a refusal, not a limit; 1511 means Cloud Pro account access is
 required. Usage-limit text on stdout with exit 0 is an error, never an answer.
 After a failed run only, a five-second, 1 MiB bounded macOS unified-log check
 can classify the run; overlapping/ambiguous runs or unavailable logs fall back
-to text. `error.message` preserves bounded sanitized Apple text, and optional
+to text. With `hollis_validation`, transport errors retain their status but
+omit Apple output excerpts. By default `error.message` preserves bounded sanitized Apple text, and optional
 `error.details` includes `apple_stderr`, `apple_stdout` and
 `shortcut_failure` (domain/code/known keys only). Raw unified-log messages are
 not returned. Sanitization redacts exact prompt matches and nonempty trimmed

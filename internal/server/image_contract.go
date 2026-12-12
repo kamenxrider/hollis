@@ -74,7 +74,8 @@ type chatCompletionsRequest struct {
 	// ResponseFormat carries the OpenAI guided-output shape. It is decoded
 	// strictly by parseChatGuided only when present, so the plain-text path is
 	// unchanged.
-	ResponseFormat json.RawMessage `json:"response_format"`
+	ResponseFormat json.RawMessage       `json:"response_format"`
+	Validation     requestJSONValidation `json:"hollis_validation,omitzero"`
 	// The tool members route a request to the tools handler; see tools.go.
 	Tools             json.RawMessage `json:"tools"`
 	ToolChoice        json.RawMessage `json:"tool_choice"`
@@ -92,7 +93,8 @@ type responsesRequest struct {
 	Stream          bool                      `json:"stream"`
 	ImageGeneration json.RawMessage           `json:"image_generation"`
 	// Text carries the Responses guided-output shape (text.format).
-	Text json.RawMessage `json:"text"`
+	Text       json.RawMessage       `json:"text"`
+	Validation requestJSONValidation `json:"hollis_validation,omitzero"`
 	// The tool members route a request to the tools handler; see tools.go.
 	Tools             json.RawMessage `json:"tools"`
 	ToolChoice        json.RawMessage `json:"tool_choice"`

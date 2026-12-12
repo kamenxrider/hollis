@@ -9,7 +9,7 @@ agent schema version remain unchanged.
 | Machine code | Meaning | CLI exit | HTTP status | Next action |
 | --- | --- | --- | --- | --- |
 | `chat_route_required` | Stored chat history has no confirmed text destination | 2 | n/a | Review the history locally with `hollis chats show <id>`. To authorize On-Device replay, run `hollis chats set-route <id> --model on-device` |
-| `invalid_json_output` | JSON-object mode received something other than one valid object | 5 | 502 | Clarify with `-s`, or use Local `--schema`; no retry or repair. Shortcut JSON errors include the raw answer in `error.details.raw_response` |
+| `invalid_json_output` | An answer failed JSON framing or an optional schema or value check | 5 | 502 | Inspect [validation details](#json-validation-details) when checks are enabled. Default Shortcut JSON errors include the raw answer in `error.details.raw_response` |
 | `rate_limited` | An advisory PCC reading of limit reached, Shortcuts code 1508, explicit usage-limit text, or likely-limit “can't be completed right now” diagnostic | 5 | 429, no Retry-After | Apple is rate-limiting cloud requests from this Mac. Wait before trying again (this can last hours). No automatic retry or model fallback |
 | `content_refused` | Shortcuts model rejection, code 900 | 5 | 422 | Apple declined this request. Rephrasing may help; retrying will not. |
 | `access_required` | Shortcuts account access failure, code 1511 | 5 | 403 | Cloud Pro is not available for this account. |
@@ -47,9 +47,27 @@ JSON-object mode returns one validated JSON object on success; invalid output
 fails explicitly with `invalid_json_output`. A request can still fail or return
 wrong data. Shortcut routes do not enforce requested fields, types or values:
 models may add keys, use `false` or `"null"` instead of null, nest answers or
-change punctuation. Those differences do not cause `invalid_json_output` when
+change punctuation. By default those differences do not cause `invalid_json_output` when
 the answer is still a valid object. Local `--schema` / `json_schema` constrains
 structure and types to the supported schema subset, not factual correctness.
+
+## JSON validation details
+
+With `--validate-schema`, `--expect-json` or HTTP `hollis_validation`, an
+output failure carries `error.details.validation`. The stage is `syntax`
+for a malformed or ambiguous object, `schema` for a constraint violation
+or `content` for a difference from the expected object. For example,
+`{"stage":"content","reason":"value_mismatch","pointer":"/total"}`
+means the value at `total` differs. Other reasons include `duplicate_key`,
+`missing_key`, `unexpected_key` and `wrong_type`.
+
+The pointer can contain field names from your contract and array indices.
+An empty pointer refers to the document or an omitted location. Unexpected
+field names from the model, raw answers and expected values stay out of
+these errors. Check the contract and the reported model before deciding how
+to proceed. No automatic retry or repair occurs.
+
+## Other error details
 
 `native_protocol` is a component mismatch, not a bad invocation: the command
 was understood and the installed helper cannot serve it. It shares
@@ -148,7 +166,8 @@ a safety-filter rejection, a rate limit, or a broken bridge. Hollis recognizes
 only the complete recorded failed-process diagnostic. It never classifies a
 successful answer by refusal-like wording. Known Apple usage-limit diagnostics
 on stdout with exit 0 are an exception: they are errors, never answers.
-Shortcuts failures keep sanitized stdout/stderr excerpts (at most 2 KiB plus a
+With the optional JSON checks, transport errors omit both output streams.
+By default Shortcuts failures keep sanitized stdout/stderr excerpts (at most 2 KiB plus a
 truncation marker each) in the message and JSON/HTTP `error.details` as
 `apple_stdout`/`apple_stderr`. Prompt text, private paths, control characters
 and credential-like values are removed. Arbitrary nested transport diagnostics

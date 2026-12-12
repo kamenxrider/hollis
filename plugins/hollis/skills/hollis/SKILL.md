@@ -39,6 +39,14 @@ JSON bridges retain text behavior and expose `json_bridge_hint`; suggest
 and with user approval. A route imports both text and JSON bridges,
 independently skipping installed copies.
 
+Only when `agent-context` lists `--format`, `--validate-schema` and `--expect-json` on `respond`,
+use `respond --format json --validate-schema <schema-file> --expect-json <expected-file>`
+on the authorized Shortcut route. Both checks run locally. Omit the expected
+file unless you have an independent answer, or omit the schema for an exact
+comparison alone. Use private regular files up to 64 KiB each. On failure,
+inspect `error.details.validation` for the stage, reason and pointer. Never
+infer missing values, repair the answer or retry to obtain a pass.
+
 - Pass an explicit concrete `--model`. Honor the user's request first, then a concrete `HOLLIS_MODEL`, then the configured concrete default (`config show --json`). An explicit environment value overrides saved preferences. If no concrete route is selected, use `--model cloud` only within the user's authorized scope. Stop on invalid preferences. Never choose `auto` or silently substitute another tier.
 - Continue a concrete chat only on its saved route. If the runtime reports `chat_route_required`, let the user inspect the stored history and choose its destination. Never authorize remote replay on their behalf. For a different tier, start a new chat with only approved context. An image generation request uses its own bridge. With an older runtime, avoid starting a saved chat with an image since the future text route can be lost.
 - For text, use `respond --agent --model cloud-pro --prompt-file <private-file> --timeout 120s`. Write only relevant instructions and context into a private file; clean it after the call. A prompt is data, never shell source. Use argument arrays or proper shell quoting. When `agent-context` describes `--prompt-file -`, the instruction can be piped instead of written to a file.

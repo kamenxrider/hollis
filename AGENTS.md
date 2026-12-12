@@ -17,6 +17,11 @@ structure and types to the supported schema subset, not factual correctness.
 Missing JSON bridges fall
 back to text with an import hint; discovery and imports never run inference.
 
+For stricter Shortcut JSON checks, use `--validate-schema` for structure and
+`--expect-json` for a known answer, or HTTP `hollis_validation`. These checks
+run locally after generation. Keep the contracts out of the model input and
+the answer out of validation errors. Preserve the default JSON behavior.
+
 ## Where things are
 
 - `internal/cli`: commands and flags. `internal/runner`: routes, Shortcuts and

@@ -54,6 +54,9 @@ func newRespondCmd(flags *rootFlags, newRunner newRunnerFunc) *cobra.Command {
 		if format != "text" && format != "json" {
 			return usageErr(errors.New("--format must be text or json"))
 		}
+		if format != "json" && (cmd.Flags().Changed("validate-schema") || cmd.Flags().Changed("expect-json")) {
+			return usageErr(errors.New("--validate-schema and --expect-json require --format json on a Shortcut route"))
+		}
 		if format == "json" {
 			if code || cmd.Flags().Changed("schema") || cmd.Flags().Changed("tools") || mcpOptions.enabled() || extras.count || len(images) > 0 {
 				return usageErr(errors.New("--format json cannot be combined with --code, --schema, tools, --count-tokens or --image"))
@@ -156,6 +159,10 @@ again before it is reported as success.
 On Shortcut routes, --format json requests and validates a single JSON object;
 --json instead selects Hollis's machine-readable envelope. No output is repaired
 or retried. Local callers should use --schema rather than --format json.
+With --format json, use --validate-schema <file> to check the returned object,
+--expect-json <file> to compare expected values, or both. These checks run
+locally. Each file must be a regular file of at most 64 KiB. Neither file
+is included in the prompt. A failed check exits 5 without printing the answer.
 Use --code to print only the first complete fenced code block with content,
 skipping empty or whitespace-only blocks, so the answer can be redirected into
 a source file. A response without a complete fence is printed as it is.
@@ -195,6 +202,7 @@ without another model round or a new resume protocol.`,
   hollis respond --model cloud-pro --image a.png --image b.png "Compare them"
   hollis respond --model cloud-pro "Flag form also works"
   hollis respond --model local --schema person.json "Invent one person"
+  hollis respond --model cloud --format json --expect-json expected.json "Return a JSON object with count equal to 7"
   hollis respond --code "Write a Go function that reverses a slice" > reverse.go
   hollis respond --model local --tools tools.json "What is the weather in Tokyo?"
   hollis respond --agent "Return strict JSON describing X"`,
@@ -207,6 +215,10 @@ without another model round or a new resume protocol.`,
 			// Checked again here because --agent turns on JSON output in the
 			// persistent pre-run, after Args has already run.
 			if err := validateToolFlags(cmd, flags, len(images) > 0); err != nil {
+				return err
+			}
+			validation, err := readJSONValidation(cmd)
+			if err != nil {
 				return err
 			}
 			posModel, promptArgs, hasPosModel := splitRespondModelArgs(cmd, args)
@@ -557,20 +569,30 @@ without another model round or a new resume protocol.`,
 			jsonHint := ""
 			if format == "json" {
 				jsonHint = runner.JSONBridgeHint(jsonTransport, used)
-				if jsonHint != "" && !flags.asJSON {
+				if jsonHint != "" && !flags.asJSON && !flags.quiet {
 					fmt.Fprintln(cmd.ErrOrStderr(), "hollis: "+jsonHint)
 				}
 			}
 			if err != nil {
 				var classified *runner.Error
 				if format == "json" && errors.As(err, &classified) && classified.Kind == runner.KindNoOutput {
+					if validation != nil {
+						_, failure := validation.Check("")
+						return jsonValidationError(failure, used, jsonHint)
+					}
 					return invalidJSONObjectOutputWithHint(text, jsonHint, !flags.asJSON)
+				}
+				if validation != nil {
+					err = runner.PrivateJSONRequestError(err)
 				}
 				return withPDFRefusalContext(toCLIRequestError(err, m, timeout), hasPDF)
 			}
 			if format == "json" {
-				object, ok := jsonoutput.Object(text)
-				if !ok {
+				object, failure := validation.Check(text)
+				if failure != nil {
+					if validation != nil {
+						return jsonValidationError(failure, used, jsonHint)
+					}
 					return invalidJSONObjectOutputWithHint(text, jsonHint, !flags.asJSON)
 				}
 				text = object
@@ -674,6 +696,8 @@ without another model round or a new resume protocol.`,
 	cmd.Flags().StringVar(&schemaFile, "schema", "", "JSON Schema file for guided native-local output; requires --model local and completes without streaming")
 	cmd.Flags().BoolVar(&code, "code", false, "Print the first complete non-empty fenced code block (or the whole answer when there is no complete fence); exit 3 when there is nothing to print")
 	cmd.Flags().StringVar(&format, "format", "text", "Response format: text or json (one validated object on Shortcut routes; --json selects the Hollis envelope)")
+	cmd.Flags().String("validate-schema", "", "Check the --format json answer locally against a JSON Schema file (64 KiB maximum)")
+	cmd.Flags().String("expect-json", "", "Check the --format json answer locally against an expected JSON object file (64 KiB maximum)")
 	cmd.Flags().StringVar(&toolsFile, "tools", "", "JSON file with an OpenAI-shaped tools array for native-local tool calling; prints the tool calls or the answer as one JSON document")
 	cmd.Flags().StringVar(&toolChoice, "tool-choice", string(runner.ToolChoiceAuto), "With --tools or MCP: auto (default), none, required, or function:NAME")
 	cmd.Flags().DurationVar(&timeout, "timeout", runner.DefaultTimeout, "Per-call timeout (default 30s, ceiling 120s)")
