@@ -109,6 +109,9 @@ jobs:
           python3 scripts/plugin/package_runtime.py dist --version 0.7.1
           python3 scripts/release/privacy.py --archive dist/hollis-0.7.1-darwin-arm64.zip --kind bundle
           python3 scripts/release/privacy.py --archive dist/hollis-bridges.zip --kind bridges
+      - name: Require Swift parity and exercise the packaged native pair
+        run: python3 scripts/release/verify_native.py dist --version 0.7.1
+
       - name: Native helper protocol tests (no model calls)
         env:
           HOLLIS_NATIVE_HELPER: ${{ github.workspace }}/dist/hollis-native-darwin-arm64

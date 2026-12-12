@@ -23,6 +23,21 @@ and historical run receipts are maintained separately and are not distributed.
 Synthetic privacy canaries in tests are fabricated values used to verify that
 errors do not disclose request data.
 
+## Qualifying Shortcut JSON
+
+First exercise malformed objects, duplicates, wrong types, missing and extra
+keys, wrong values, valid answers and conflicting inputs with synthetic
+runners. Verify that invalid input makes zero calls, a rejected answer makes
+one call, and validation details contain no answer or unexpected key.
+
+For an authorized live check, fix the build, inputs and success criteria in
+advance. Run a small series across strings, booleans and integers separately
+from the existing end-to-end checks. Preview each route, use isolated state,
+space requests out, and stop on rate limits or uncertain transport. Score each
+attempt once against an independent answer. Report both totals separately.
+Retain only the build digest, timing, route, result and safe diagnostic fields.
+Keep earlier failures visible even when a later run passes.
+
 ## Copyable job recipes
 
 `go test ./internal/cli -run TestExamplesRecipes` extracts every
@@ -144,6 +159,32 @@ alone, that every schema in the pre-widening accept table, plus two added
 strict-core schemas, still reaches the helper as the same bytes and judges a
 fixed payload set exactly as before, both with annotations added at every node
 and with `additionalProperties` omitted.
+
+## Required native package checks
+
+The Apple Silicon CI and release jobs run the following check after building
+and inspecting the runtime ZIP. Use a fresh local build from this checkout,
+with its matching standalone binaries and bridge archive in the same folder.
+
+```sh
+python3 scripts/release/verify_native.py dist --version 0.7.1
+```
+
+This step needs macOS 27, SDK 27 and cached Go dependencies. It runs the
+cross-language comparison with `HOLLIS_SCHEMA_PARITY=1` and the Go test cache
+disabled. It requires a positive comparison count and a passing PDF extraction
+through the Go runner using the helper from the ZIP. A skipped or missing test
+fails the job, even if `go test` exits successfully.
+
+The check compares the packaged executables with their standalone bytes,
+then runs native-only status with the two unpacked siblings in temporary state.
+It also pairs copies of the packaged CLI with scripted helpers or no helper.
+A protocol mismatch must stop before the request. A same-protocol release
+mismatch may receive input before its first event is rejected. Neither mismatch
+may return answer content. An available helper without a measured context
+window must leave `context_size` absent. Only the scripted fixtures receive
+synthetic completion requests. These checks do not qualify live inference,
+answer quality or streaming.
 
 ## SQLite migration gates
 

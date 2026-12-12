@@ -35,8 +35,8 @@ const (
 	MaxPromptBytes  = 128 << 10
 )
 
-// Server serves the local API. Available is fail-closed when non-nil: only
-// explicitly true tiers are offered. Auto is a strategy and remains selectable.
+// Server serves the local API. Available gates ordinary text routes and
+// Local. JSON-only Shortcuts require their own positive discovery evidence.
 type Server struct {
 	Runner runner.Runner
 	Token  string
@@ -173,7 +173,11 @@ func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 			data = append(data, map[string]any{"id": id, "object": "model", "owned_by": spec.OwnedBy, "capabilities": modelCapabilities(id, s.LocalStatus, s.LocalStatusError)})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+	result := map[string]any{"object": "list", "data": data}
+	if snapshot := s.shortcutDiscovery(); snapshot != nil {
+		result["shortcut_discovery"] = snapshot
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) imageRouteAvailable() bool {
@@ -195,6 +199,11 @@ func (s *Server) modelAvailable(id string) bool {
 	if id == string(runner.ModelLocal) {
 		if _, ok := s.Runner.(runner.CompleteRunner); !ok {
 			return false
+		}
+	}
+	if id != string(runner.ModelLocal) {
+		if decision, known := s.shortcutDecision(runner.RouteRequest{Model: runner.Model(id), Operation: runner.OperationText}); known {
+			return decision.Available
 		}
 	}
 	if id == string(runner.ModelAuto) {
@@ -450,7 +459,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request.Options = options
-	if jsonObjectFormat(request.ResponseFormat) {
+	jsonObject := jsonObjectFormat(request.ResponseFormat)
+	if !request.Validation.supported(w, request.Model, jsonObject) {
+		return
+	}
+	if jsonObject {
 		s.handleChatJSONObject(w, r, request)
 		return
 	}
@@ -526,7 +539,11 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request.Options = options
-	if responsesJSONObject(request.Text) {
+	jsonObject := responsesJSONObject(request.Text)
+	if !request.Validation.supported(w, request.Model, jsonObject) {
+		return
+	}
+	if jsonObject {
 		s.handleResponsesJSONObject(w, r, request)
 		return
 	}
@@ -701,8 +718,11 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, destination any) bool
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(destination); err != nil {
 		var tooLarge *http.MaxBytesError
+		var validationErr *requestValidationError
 		if errors.As(err, &tooLarge) {
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "context_too_large", "request body exceeds 8 MiB")
+		} else if errors.As(err, &validationErr) {
+			writeRequestValidationError(w, validationErr)
 		} else if strings.Contains(err.Error(), "unknown field") {
 			writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "unsupported_parameter", "request contains an unsupported parameter")
 		} else {

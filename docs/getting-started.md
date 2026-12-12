@@ -19,10 +19,9 @@ Choose Homebrew if you already use it. It manages upgrades and removal:
 brew install kamenxrider/tap/hollis
 ```
 
-Otherwise, use the install script. Download it, read it in Terminal, then run it:
-
-The pinned installer is on `main`; the copy inside the `v0.7.1` tag is unpinned
-by design because its authenticated release-asset pins were added after publication.
+Otherwise, download the installer from `main` and read it in Terminal. Its
+download pins were added after publication, so avoid the unpinned copy in
+the `v0.7.1` tag.
 
 ```bash
 curl -fsSLo install-hollis.sh https://raw.githubusercontent.com/kamenxrider/hollis/main/scripts/install.sh
@@ -32,15 +31,32 @@ less install-hollis.sh
 Press `q` to leave the viewer. Run the script only if you trust what it does:
 
 ```bash
-bash install-hollis.sh
+bash install-hollis.sh --runtime-only
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
 The script needs no administrator password or `sudo`. It installs the complete
 bundle in `~/.local/share/hollis/0.7.1/` and puts links to both executables in
-`~/.local/bin`. It also opens nine Shortcut import windows. You may close
-those windows if you only want Local; you can add the bridges later.
-Homebrew does not open imports during installation.
+`~/.local/bin`. Local works independently of bridge setup. The script in
+this revision defaults to runtime-only. Specifying the flag explicitly
+protects against older copies that open Shortcuts by default. If the script
+rejects the flag, use Homebrew or run `bash scripts/install.sh --runtime-only`
+from this checkout. Both install the published runtime. See the
+[development notes](releases/unreleased.md) for changes that require a source build.
+
+To request imports during installation, choose one of these alternatives.
+Each `--import` selects a route. A text route includes its JSON bridge.
+
+```bash
+bash install-hollis.sh --import on-device --import cloud-json
+bash install-hollis.sh --all-bridges
+```
+
+These options authorize the installer to open Add Shortcut windows for
+missing bridges. Approve the ones you want in Shortcuts. If setup fails or
+you close a window, the verified runtime stays installed. Run `hollis doctor`
+and use [selected setup](selected-route-setup.md#explicit-shortcut-imports)
+to finish without reinstalling.
 
 Without `gh`, the installer checks file fingerprints (SHA-256) only. Only `gh`
 verifies the source commit, using GitHub build provenance. Install the
@@ -157,7 +173,10 @@ hollis chats list
 hollis chat --continue CHAT_ID
 ```
 
-Continued chats keep their original model. [Saved chats](cli.md#persistent-chats).
+The development version keeps the first successful text route for new
+`auto` chats. If the saved route still reads `auto`, inspect the messages
+with `hollis chats show CHAT_ID` and choose a destination before resuming.
+See [saved chats](cli.md#persistent-chats) for details and release differences.
 
 ### Choose a model
 

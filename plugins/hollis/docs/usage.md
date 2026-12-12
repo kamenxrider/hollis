@@ -66,9 +66,11 @@ Guided output never replaces a requested Cloud or Cloud Pro answer. Limits,
 rejections and diagnostic fields are in the
 [skill workflows](../skills/hollis/references/workflows.md#guided-output-native-local-only).
 
-Your explicit selection wins. Otherwise Hollis's plugin uses an existing concrete
-model preference, then Cloud. A saved `auto` preference is not a concrete model;
-the plugin chooses Cloud in that case. Failure does not authorize another tier.
+Your explicit selection wins. The plugin next considers `HOLLIS_MODEL`,
+which overrides the saved preference. With no environment choice, it reads
+the saved model. When the result is `auto` or unset, the plugin uses Cloud
+only within the scope you authorized. An invalid preference stops the request.
+Failure never authorizes switching tiers.
 
 ## Hollis as the model behind another tool
 

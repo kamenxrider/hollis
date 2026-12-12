@@ -46,8 +46,8 @@ type CapabilitySet struct {
 // RouteSpec is the single description of one concrete route: its wire
 // identifiers, bridge artifacts, display names, static capabilities, and
 // batch behavior. auto is deliberately absent: it is a routing policy
-// (cloud first, on-device only on a confirmed missing bridge or recognized
-// rate limit), not a route, and must not gain a fake backend row.
+// (Cloud first, On-Device only on a proven pre-dispatch absence). It must
+// never gain a fake backend row or retry an attempted call.
 type RouteSpec struct {
 	ID        Model
 	Transport TransportKind

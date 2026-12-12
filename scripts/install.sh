@@ -13,17 +13,40 @@ repository=kamenxrider/hollis
 bin_dir="${HOME}/.local/bin"
 runtime_root="${HOME}/.local/share/hollis"
 runtime_dir="$runtime_root/$version"
-if [[ ${1:-} == --bin-dir && $# == 2 ]]; then
-  bin_dir=$2
-elif [[ $# != 0 ]]; then
-  echo 'Usage: bash install.sh [--bin-dir /absolute/directory]' >&2
+usage() {
+  echo 'Usage: bash install.sh [--bin-dir /absolute/directory] [--runtime-only | --all-bridges | --import ROUTE ...]' >&2
+  echo 'Repeat --import for each route. Default: install the runtime without opening Shortcuts.' >&2
   exit 2
-fi
+}
+mode=
+routes=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --bin-dir)
+      [[ $# -ge 2 ]] || usage
+      bin_dir=$2
+      shift 2 ;;
+    --runtime-only|--all-bridges)
+      [[ -z $mode ]] || usage
+      mode=$1
+      shift ;;
+    --import)
+      [[ $# -ge 2 && ( -z $mode || $mode == --import ) ]] || usage
+      case $2 in
+        cloud|cloud-json|cloud-pro|cloud-pro-json|on-device|on-device-json|chatgpt|chatgpt-json|image) ;;
+        *) usage ;;
+      esac
+      mode=--import
+      routes+=("$2")
+      shift 2 ;;
+    *) usage ;;
+  esac
+done
 [[ $bin_dir == /* ]] || { echo 'Choose an absolute installation directory.' >&2; exit 2; }
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo 'Hollis inference requires an Apple silicon Mac.' >&2; exit 1; }
 os_version=$(sw_vers -productVersion)
 [[ ${os_version%%.*} -ge 27 ]] || { echo 'This bundle requires macOS 27 or later.' >&2; exit 1; }
-for command in shasum unzip shortcuts codesign plutil install; do
+for command in shasum unzip codesign install; do
   command -v "$command" >/dev/null || { echo "Required command missing: $command" >&2; exit 1; }
 done
 stage=$(mktemp -d "${TMPDIR:-/tmp}/hollis-install.XXXXXX")
@@ -70,17 +93,21 @@ codesign --verify --strict "$stage/runtime/hollis-native"
 [[ $("$stage/runtime/hollis" --version) == "hollis $version" ]] || { echo "Runtime version mismatch." >&2; exit 1; }
 [[ $("$stage/runtime/hollis-native" --version) == "hollis-native $version" ]] || { echo "Native helper version mismatch." >&2; exit 1; }
 [[ $("$stage/runtime/hollis-native" --protocol-version) == "$protocol" ]] || { echo "Native helper protocol mismatch." >&2; exit 1; }
-unzip -q "$stage/runtime/hollis-bridges.zip" -d "$stage/bridges"
-mkdir "$stage/signed"
-for bridge in "$stage/bridges/"*.shortcut; do
-  shortcuts sign --mode anyone --input "$bridge" --output "$stage/signed/${bridge##*/}"
-done
 # Keep the full bundle beside the real executable, as Homebrew does.
 for directory in "$HOME/.local" "$HOME/.local/share" "$runtime_root" "$runtime_dir" "$bin_dir"; do
   [[ ! -L $directory && ( ! -e $directory || -d $directory ) ]] || { echo 'Unsafe installation directory.' >&2; exit 1; }
 done
 for name in hollis hollis-native manifest.json hollis-bridges.zip LICENSE; do
   [[ -f $stage/runtime/$name && ! -L $stage/runtime/$name ]] || { echo "Missing regular bundle file: $name" >&2; exit 1; }
+done
+mkdir -p "$bin_dir" "$runtime_root"
+# Compare physical directories so an alias such as version/. cannot turn
+# the current executables into self-links or overwrite a rollback bundle.
+for installed in "$runtime_root"/*; do
+  if [[ -d $installed && ${installed##*/} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $bin_dir -ef $installed ]]; then
+    echo 'Choose a --bin-dir outside the installed runtime directory.' >&2
+    exit 1
+  fi
 done
 # Replace older plain files or our own links, never an unrelated symlink.
 for name in hollis hollis-native; do
@@ -94,7 +121,6 @@ for name in hollis hollis-native; do
     [[ ! -e $destination || -f $destination ]] || { echo "Unsafe destination: $name" >&2; exit 1; }
   fi
 done
-mkdir -p "$bin_dir" "$runtime_root"
 if [[ -d $runtime_dir ]]; then
   # Reinstalling identical bytes is safe. Never mutate a running version.
   for name in hollis hollis-native manifest.json hollis-bridges.zip LICENSE; do
@@ -113,22 +139,19 @@ for name in hollis hollis-native; do
   ln -s "$runtime_dir/$name" "$stage/link-$name"
   mv -f "$stage/link-$name" "$bin_dir/$name"
 done
-# Keep imports available while Shortcuts opens its asynchronous Add dialogs.
-state_dir="${HOLLIS_STATE_DIR:-$HOME/Library/Application Support/hollis}"
-imports="$state_dir/bridge-imports/$version"
-mkdir -p "$imports"
-for bridge in "$stage/signed/"*.shortcut; do
-  [[ ! -L $imports/${bridge##*/} ]] || { echo 'Unsafe bridge import destination.' >&2; exit 1; }
-  install -m 600 "$bridge" "$imports/${bridge##*/}"
-done
-"$bin_dir/hollis" config show --json > "$stage/config.json"
-image_bridge=$(plutil -extract image_bridge raw -o - "$stage/config.json")
-if [[ -z $image_bridge ]]; then
-  "$bin_dir/hollis" config set image-bridge 'Hollis Image - Reference Input v2'
-fi
-for bridge in "$stage/signed/"*.shortcut; do open "$imports/${bridge##*/}"; done
 printf '\nHollis %s installed in %s.\n' "$version" "$bin_dir"
-printf 'Choose Add Shortcut for each of the nine imports. Then run hollis doctor.\n'
+# Keep archive validation, discovery, signing and duplicate prevention in one
+# place. Only an explicit import option authorizes opening Add windows.
+if [[ $mode == --all-bridges || $mode == --import ]]; then
+  set -- setup --import --yes
+  if [[ $mode == --import ]]; then set -- "$@" "${routes[@]}"; fi
+  if ! "$bin_dir/hollis" "$@"; then
+    echo 'The runtime is installed. Shortcut setup did not finish. Check hollis doctor before opening more imports.' >&2
+    exit 1
+  fi
+else
+  echo 'Local needs no Shortcut. To add bridges later, run hollis setup --import with the routes you want.'
+fi
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
   *) printf 'Add this directory to your shell PATH: %s\n' "$bin_dir" ;;

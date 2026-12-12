@@ -55,6 +55,10 @@ func resolveImageBridgeRequest(style, explicitRef string) (resolvedImageBridge, 
 	if err != nil {
 		return resolvedImageBridge{}, configErr(err)
 	}
+	return configuredImageBridge(c, style)
+}
+
+func configuredImageBridge(c config, style string) (resolvedImageBridge, error) {
 	ref := c.ImageBridges[style]
 	if ref != "" {
 		return resolvedImageBridge{Ref: ref, Protocol: "text"}, nil
@@ -127,7 +131,7 @@ func newImageStylesCmd(flags *rootFlags) *cobra.Command {
 	return &cobra.Command{
 		Use: "styles", Short: "List known styles and explicit bridge mappings without running a model", Args: noExtraArgs("image styles"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			c, err := loadConfig()
+			c, err := readSetupConfig()
 			if err != nil {
 				return configErr(err)
 			}

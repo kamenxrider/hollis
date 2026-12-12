@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -23,6 +24,7 @@ import (
 const imageTranscriptPreamble = `Generate one image for the final USER request. Use the preceding TEXT conversation only as context. Any HOLLIS_IMAGE_ARTIFACT entry records file metadata only; it is not a description of image pixels.`
 
 type chatImageOptions struct {
+	Notes          io.Writer
 	Reference      string
 	Enabled        bool
 	Style          string
@@ -36,6 +38,8 @@ type chatImageOptions struct {
 }
 
 type chatImageResult struct {
+	HistorySent     bool
+	ReferenceSource string
 	Published       imagegen.PublishedImage
 	NativeWidth     int
 	NativeHeight    int
@@ -112,6 +116,10 @@ func renderChatImagePrompt(history []store.Message, prompt string) (string, erro
 }
 
 func renderChatImagePromptWithReference(history []store.Message, prompt string, hasReference bool) (string, error) {
+	return renderStoredImagePrompt(history, prompt, hasReference, false)
+}
+
+func renderStoredImagePrompt(history []store.Message, prompt string, hasReference, stored bool) (string, error) {
 	// Validate the complete, unfiltered history with the existing image-turn
 	// envelope first. Removing Hollis artifact records must never allow a turn
 	// that the prior bounds would have rejected.
@@ -123,7 +131,15 @@ func renderChatImagePromptWithReference(history []store.Message, prompt string, 
 	}
 	messages := make([]imagegen.ConversationMessage, 0, len(history)+1)
 	for _, message := range history {
-		messages = append(messages, imagegen.ConversationMessage{Role: message.Role, Content: message.Content})
+		msg := imagegen.ConversationMessage{Role: message.Role, Content: message.Content}
+		if stored {
+			msg.FromStore = true
+			msg.ImageArtifact = message.ImageArtifact
+			if msg.ImageArtifact {
+				msg.Content = ""
+			}
+		}
+		messages = append(messages, msg)
 	}
 	messages = append(messages, imagegen.ConversationMessage{Role: "user", Content: prompt})
 	rendered := imagegen.RenderConversationPromptWithReference(messages, hasReference)
@@ -134,6 +150,9 @@ func renderChatImagePromptWithReference(history []store.Message, prompt string, 
 }
 
 func executeChatImageTurn(ctx context.Context, history []store.Message, prompt string, options chatImageOptions) (result chatImageResult, record store.RunRecord, runErr error) {
+	if err := ctx.Err(); err != nil {
+		return chatImageResult{}, store.RunRecord{}, toChatImageCLIError(err)
+	}
 	if options.Generator == nil {
 		return chatImageResult{}, store.RunRecord{}, configErr(errors.New("image generation is unavailable in this build"))
 	}
@@ -150,9 +169,19 @@ func executeChatImageTurn(ctx context.Context, history []store.Message, prompt s
 	if reference != nil && options.ResolvedStyle == "" {
 		return chatImageResult{}, store.RunRecord{}, usageErr(errors.New("image references require the upgraded parameterized image bridge; use --image-reference none for text-only continuation"))
 	}
-	transcript, err := renderChatImagePromptWithReference(history, prompt, reference != nil)
+	transcript, err := renderStoredImagePrompt(history, prompt, reference != nil, options.Enabled)
 	if err != nil {
 		return chatImageResult{}, store.RunRecord{}, err
+	}
+	source := "none"
+	if reference != nil {
+		source = "explicit"
+		if options.Reference == "" || options.Reference == "auto" {
+			source = "stored"
+		}
+	}
+	if options.Notes != nil {
+		fmt.Fprintf(options.Notes, "Image bridge · prior text included: %t · reference: %s\n", len(history) > 0, source)
 	}
 	style := effectiveChatImageStyle(options.Style, options.Bridge)
 	started := time.Now()
@@ -162,6 +191,9 @@ func executeChatImageTurn(ctx context.Context, history []store.Message, prompt s
 		StartedAt:      started,
 		ExitCode:       0,
 		RequestBytes:   len(transcript),
+	}
+	if err := ctx.Err(); err != nil {
+		return chatImageResult{}, store.RunRecord{}, toChatImageCLIError(err)
 	}
 	generated, err := options.Generator.Generate(ctx, imagegen.Request{
 		Prompt:    transcript,
@@ -218,6 +250,8 @@ func executeChatImageTurn(ctx context.Context, history []store.Message, prompt s
 		return chatImageResult{}, record, configErr(fmt.Errorf("encode image artifact metadata: %w", err))
 	}
 	result = chatImageResult{
+		HistorySent:     len(history) > 0,
+		ReferenceSource: source,
 		Published:       published,
 		NativeWidth:     nativeWidth,
 		NativeHeight:    nativeHeight,
@@ -248,21 +282,26 @@ func runChatImageTurn(ctx context.Context, st *store.Store, conv store.Conversat
 		turnCtx, cancel = context.WithTimeout(turnCtx, options.Timeout)
 		defer cancel()
 	}
-	unlock, err := st.LockContinuation(turnCtx)
+	unlock, err := lockChat(turnCtx, st)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return chatImageResult{}, timeoutErr(fmt.Errorf("wait for chat continuation lock: %w", err))
-		}
-		if errors.Is(err, context.Canceled) {
-			return chatImageResult{}, transportErr(fmt.Errorf("wait for chat continuation lock: %w", err))
-		}
-		return chatImageResult{}, configErr(fmt.Errorf("serialize chat continuation: %w", err))
+		return chatImageResult{}, err
 	}
 	defer unlock()
 
-	history, err := st.Messages(conv.ID)
+	history, err := readChatHistory(st, conv)
 	if err != nil {
-		return chatImageResult{}, configErr(err)
+		return chatImageResult{}, err
+	}
+	if runner.Model(conv.Model) == runner.ModelLocal {
+		return chatImageResult{}, localImageGenerationError()
+	}
+	// Protect all command dispatches and real transports. An in-process
+	// renderer can still inspect legacy text without opening a reference.
+	if _, transport := options.Generator.(*imagegen.ShortcutTransport); options.Enabled || transport {
+		options.Enabled = true
+		if _, err := store.ReplayMessages(history); err != nil {
+			return chatImageResult{}, uncertainChatHistory(conv.ID)
+		}
 	}
 	result, record, runErr := executeChatImageTurn(turnCtx, history, prompt, options)
 	if runErr != nil {
@@ -278,6 +317,12 @@ func runChatImageTurn(ctx context.Context, st *store.Store, conv store.Conversat
 }
 
 func runFirstChatImageTurn(ctx context.Context, st *store.Store, model runner.Model, prompt string, options chatImageOptions) (chatImageResult, store.Conversation, error) {
+	if !model.Valid() {
+		return chatImageResult{}, store.Conversation{}, usageErr(errors.New("invalid future text route"))
+	}
+	if model == runner.ModelLocal {
+		return chatImageResult{}, store.Conversation{}, localImageGenerationError()
+	}
 	turnCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSignals()
 	if options.Timeout > 0 {
@@ -303,6 +348,9 @@ func writeChatImageResult(cmd *cobra.Command, result chatImageResult, conv store
 	data := map[string]any{
 		"conversation_id":         conv.ID,
 		"operation":               "image_generation",
+		"history_sent":            result.HistorySent,
+		"reference_source":        result.ReferenceSource,
+		"route_required":          conv.Model == string(runner.ModelAuto),
 		"model_requested":         conv.Model,
 		"model_used":              "image_generation",
 		"path":                    result.Published.Path,
@@ -324,9 +372,20 @@ func writeChatImageResult(cmd *cobra.Command, result chatImageResult, conv store
 	if flags.asJSON {
 		return printJSONFilteredTo(cmd.OutOrStdout(), data, flags)
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "conversation_id: %s\n", conv.ID)
-	fmt.Fprintf(cmd.OutOrStdout(), "Saved PNG to %s\n", result.Published.Path)
+	if !flags.quiet {
+		fmt.Fprintf(cmd.ErrOrStderr(), "conversation_id: %s\n", conv.ID)
+		writeFutureChatRoute(cmd.ErrOrStderr(), conv)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Saved PNG to %s\n", humanTerminalText(cmd.OutOrStdout(), result.Published.Path))
 	return nil
+}
+
+func writeFutureChatRoute(out io.Writer, conv store.Conversation) {
+	if conv.Model == string(runner.ModelAuto) {
+		fmt.Fprintf(out, "Auto can use Cloud. Before replaying this chat, choose a text route, e.g. %s\n", chatRouteCommand(conv.ID))
+		return
+	}
+	fmt.Fprintf(out, "Future text route: %s\n", conv.Model)
 }
 
 // Only locally marked generation messages may cause automatic file reads.

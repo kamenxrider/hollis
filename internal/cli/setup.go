@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kamenxrider/hollis/internal/routeview"
 	"github.com/kamenxrider/hollis/internal/runner"
 	"github.com/kamenxrider/hollis/internal/setup"
 	"github.com/spf13/cobra"
@@ -183,6 +184,11 @@ func runSelectedDoctor(cmd *cobra.Command, flags *rootFlags, route string, newRu
 		return printRouteDiagnostic(cmd, flags, report, err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (%s)\n", route, report["status"], report["reason_code"])
+	if ops, ok := report["operations"].(routeview.Operations); ok {
+		fmt.Fprintf(cmd.OutOrStdout(), "Text %s. JSON object %s. Image input %s. Schema %s.\n",
+			operationDescription(ops.Text), operationDescription(ops.JSONObject),
+			operationDescription(ops.ImageInput), operationDescription(ops.JSONSchema))
+	}
 	if warnings, ok := report["warnings"].([]bridgeWarning); ok {
 		printBridgeWarnings(cmd.OutOrStdout(), warnings)
 	}

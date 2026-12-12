@@ -11,6 +11,7 @@ import (
 
 	"github.com/kamenxrider/hollis/internal/batch"
 	"github.com/kamenxrider/hollis/internal/imagegen"
+	"github.com/kamenxrider/hollis/internal/routeview"
 	"github.com/kamenxrider/hollis/internal/runner"
 )
 
@@ -89,7 +90,7 @@ func buildResultSchemas() map[string]*fieldSchema {
 	image := resultFields("path", "format", "bytes", "width", "height", "checksum",
 		"native_width", "native_height", "reference_image_sent", "reference_sha256")
 	image.fields["output_processing"] = processing
-	chat := resultFields("conversation_id", "operation", "style", "visual_content_observed")
+	chat := resultFields("conversation_id", "operation", "style", "visual_content_observed", "history_sent", "reference_source", "route_required")
 	for name, field := range text.fields {
 		chat.fields[name] = field
 	}
@@ -104,6 +105,13 @@ func buildResultSchemas() map[string]*fieldSchema {
 		models.fields[name] = field
 	}
 	doctor := resultFields("shortcuts_cli", "macos", "macos_build", "support", "resolution", "timeout_default", "version", "overview", "readiness")
+	operations := resultType(reflect.TypeFor[routeview.Operations]())
+	models.fields["operations"] = operations
+	doctor.fields["operations"] = operations
+	doctor.fields["decision"] = resultType(reflect.TypeFor[routeview.Decision]())
+	for _, name := range []string{"selection_source", "operation", "scope", "context", "tools", "replay", "fallback_policy", "style", "input_protocol"} {
+		doctor.fields[name] = &fieldSchema{}
+	}
 	doctor.fields["diagnostics"] = resultArray(resultFields("code", "message"))
 	doctor.fields["warnings"] = resultType(reflect.TypeFor[[]bridgeWarning]())
 	doctor.fields["pcc_quota"] = resultType(reflect.TypeFor[runner.PCCQuota]())
@@ -115,7 +123,7 @@ func buildResultSchemas() map[string]*fieldSchema {
 		"message", "artifact_verification", "inference_tested")
 	readiness.fields["actions"] = resultArray(resultFields("code", "message"))
 	readiness.fields["warnings"] = resultType(reflect.TypeFor[[]bridgeWarning]())
-	readiness.fields["bridge"] = resultFields("discovery", "configured", "reference", "discovered")
+	readiness.fields["bridge"] = resultFields("discovery", "configured", "reference", "discovered", "ambiguous")
 	setupResult := resultFields()
 	for name, field := range readiness.fields {
 		setupResult.fields[name] = field
@@ -173,6 +181,7 @@ func buildResultSchemas() map[string]*fieldSchema {
 		"hollis chats list":              resultArray(resultFields("id", "title", "model", "messages", "created_at", "updated_at", "archived")),
 		"hollis chats search":            resultArray(search),
 		"hollis chats show":              show,
+		"hollis chats set-route":         resultFields("ok", "conversation_id", "model"),
 		"hollis chats rename":            resultFields("ok", "conversation_id", "title"),
 		"hollis chats delete":            resultFields("ok", "conversation_id", "deleted"),
 		"hollis config show":             config,
@@ -222,6 +231,15 @@ func projectOutput(data any, flags *rootFlags) (any, error) {
 	paths, err := selectionPaths(flags.selectFields, flags.resultSchema)
 	if err != nil || len(paths) == 0 {
 		return data, err
+	}
+	// A projected answer still needs an excerpt and retention notice. Keep
+	// paths and tool identities private unless the caller selected them.
+	if fields, ok := data.(map[string]any); ok {
+		if bounded, ok := fields["tool_results_bounded"].([]boundedToolResult); ok && len(bounded) > 0 {
+			for _, name := range []string{"shown_bytes", "full_bytes", "full_result_saved"} {
+				paths = append(paths, []string{"tool_results_bounded", name})
+			}
+		}
 	}
 	encoded, err := json.Marshal(data)
 	if err != nil {

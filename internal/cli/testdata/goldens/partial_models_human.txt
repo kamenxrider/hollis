@@ -1,5 +1,5 @@
 hollis models (version dev)
-  auto (default)       fallback strategy: cloud first, on-device on failure
+  auto (default)       cloud first, on-device only when discovery confirms Cloud is absent before launch
   cloud                AFM 3 Cloud (Private Cloud Compute)
   cloud-pro            AFM 3 Cloud Pro (Private Cloud Compute; macOS 27+); unavailable: Shortcut not imported
   on-device            AFM 3 Core or AFM 3 Core Advanced (by hardware)

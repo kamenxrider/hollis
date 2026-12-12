@@ -17,6 +17,11 @@ structure and types to the supported schema subset, not factual correctness.
 Missing JSON bridges fall
 back to text with an import hint; discovery and imports never run inference.
 
+For stricter Shortcut JSON checks, use `--validate-schema` for structure and
+`--expect-json` for a known answer, or HTTP `hollis_validation`. These checks
+run locally after generation. Keep the contracts out of the model input and
+the answer out of validation errors. Preserve the default JSON behavior.
+
 ## Where things are
 
 - `internal/cli`: commands and flags. `internal/runner`: routes, Shortcuts and
@@ -40,6 +45,12 @@ back to text with an import hint; discovery and imports never run inference.
 
 For a manual run, set `HOLLIS_STATE_DIR` to a temporary folder. Never use the
 real state in `~/Library/Application Support/hollis`.
+
+Use the [roadmap](docs/roadmap.md) for priorities. GitHub main is authoritative.
+The [GitLab mirror](docs/mirror.md) follows approved changes in one direction.
+Keep local recovery material and live responses out of source. Use
+`doctor --preview` for a new request and `chats show` for a saved route.
+Never infer permission to replay an older automatic chat to a remote route.
 
 ## Rules you would not guess
 

@@ -211,6 +211,12 @@ these native options are not controls supported by its Shortcuts transport.
 
 ## Images during CLI chat
 
+In the development version, starting a chat with `--generate-image` preserves
+your choice of future text route. The separate image bridge still generates
+the picture. A chat that starts with automatic routing needs a specific
+[route for replay](cli.md#persistent-chats) before you continue it. For an
+image without a saved conversation, use `hollis image generate`.
+
 An explicit image request can use a chat's accumulated text context and, by
 default, the latest trusted generated image as a reference:
 

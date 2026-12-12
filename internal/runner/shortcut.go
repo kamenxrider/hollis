@@ -38,6 +38,7 @@ const (
 // policy) lives with callers. Run is safe for concurrent use — `shortcuts run`
 // is stateless and 4 parallel invocations were proven clean.
 type ShortcutRunner struct {
+	resolved    map[Model]ResolvedBridge
 	quotaReader func(context.Context) PCCQuota
 	failureLog  func(context.Context, time.Time, time.Time) ShortcutFailureInfo
 	// ShortcutsPath is the transport binary. Tests point this at a fake.
@@ -71,26 +72,12 @@ func New() *ShortcutRunner {
 // Run implements Runner. See the package doc for the rules this enforces.
 // Callers that need to explain auto behavior should use RunWithFallback.
 func (r *ShortcutRunner) Run(ctx context.Context, model Model, prompt string) (string, Model, error) {
-	// Rule 4: reject empty prompts before spawning. Empty input hangs
-	// `shortcuts run` forever; there is no exit code to map, only a kill.
-	if strings.TrimSpace(prompt) == "" {
-		return "", model, &Error{
-			Kind:     KindEmptyPrompt,
-			ExitCode: -1,
-			Err:      fmt.Errorf("%w: shortcuts run hangs forever on empty input; refusing to spawn", ErrEmptyPrompt),
-		}
-	}
-	if model == ModelAuto {
-		text, used, _, err := r.runAuto(ctx, prompt)
-		return text, used, err
-	}
-	text, _, _, err := r.RunWithFallback(ctx, model, prompt)
-	return text, model, err
+	text, used, _, err := r.RunWithFallback(ctx, model, prompt)
+	return text, used, err
 }
 
-// RunWithFallback implements FallbackRunner. ModelAuto tries cloud once and,
-// only for confirmed missing bridges, on-device once. Explicit
-// tiers never fall back.
+// RunWithFallback decides once before launch. The child result is final,
+// even if a workflow disappears between discovery and execution.
 func (r *ShortcutRunner) RunWithFallback(ctx context.Context, model Model, prompt string) (string, Model, Fallback, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", model, Fallback{}, &Error{
@@ -98,11 +85,9 @@ func (r *ShortcutRunner) RunWithFallback(ctx context.Context, model Model, promp
 			Err: fmt.Errorf("%w: shortcuts run hangs forever on empty input; refusing to spawn", ErrEmptyPrompt),
 		}
 	}
-	if model != ModelAuto {
-		text, err := r.runTier(ctx, model, prompt)
-		return text, model, Fallback{}, err
-	}
-	return r.runAuto(ctx, prompt)
+	d := r.shortcutDecision(ctx, model, OperationText)
+	text, err := r.runDecision(ctx, d, prompt, nil)
+	return text, d.Model, d.Fallback, err
 }
 
 // RunWithImages invokes a concrete image-capable Shortcut tier. The measured
@@ -290,7 +275,7 @@ func readValidatedImage(path string) ([]byte, error) {
 	if lstat.Mode()&os.ModeSymlink != 0 || !lstat.Mode().IsRegular() {
 		return nil, errors.New("image path must be a direct regular file")
 	}
-	file, err := openDirectImage(path)
+	file, err := OpenDirectInput(path)
 	if err != nil {
 		return nil, fmt.Errorf("open direct file: %w", err)
 	}
@@ -353,9 +338,10 @@ func readValidatedImage(path string) ([]byte, error) {
 	return contents, nil
 }
 
-// openDirectImage asks the macOS kernel to reject symlinks in every component
-// during the open itself. No separate parent check can race with that open.
-func openDirectImage(path string) (*os.File, error) {
+// OpenDirectInput asks the macOS kernel to reject symlinks in every component
+// during the open itself. Callers must verify the opened file is regular
+// before reading it and close the returned descriptor.
+func OpenDirectInput(path string) (*os.File, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -380,48 +366,45 @@ func openDirectImage(path string) (*os.File, error) {
 	return os.OpenFile(abs, os.O_RDONLY|unix.O_NOFOLLOW_ANY|syscall.O_NONBLOCK, 0)
 }
 
-// runAuto tries the default tier (cloud) once, then the on-device model
-// once. Empty prompts, usage errors, timeout/cancel, and process crashes are
-// never retried: retrying them either produces the same local failure or
-// risks another charge/usage event.
-func (r *ShortcutRunner) runAuto(ctx context.Context, prompt string) (string, Model, Fallback, error) {
-	text, err := r.runTier(ctx, ModelCloud, prompt)
-	if err == nil {
-		return text, ModelCloud, Fallback{}, nil
-	}
-	var re *Error
-	if !errors.As(err, &re) || !FallbackEligible(re.Kind) {
-		return "", ModelCloud, Fallback{}, err
-	}
-	primaryKind := re.Kind
-	text, err = r.runTier(ctx, ModelOnDevice, prompt)
-	return text, ModelOnDevice, Fallback{
-		Used:   true,
-		From:   ModelCloud,
-		To:     ModelOnDevice,
-		Reason: primaryKind,
-	}, err
+func (r *ShortcutRunner) shortcutDecision(ctx context.Context, model Model, operation RouteOperation) RouteDecision {
+	wantJSON, _ := ctx.Value(jsonOutputKey{}).(bool)
+	return r.decideShortcut(RouteRequest{Model: model, Operation: operation, JSON: wantJSON})
 }
 
 func (r *ShortcutRunner) runTier(ctx context.Context, model Model, prompt string) (string, error) {
 	return r.runTierWithImages(ctx, model, prompt, nil)
 }
 
-func (r *ShortcutRunner) runTierWithImages(ctx context.Context, model Model, prompt string, imagePaths []string) (text string, failure error) {
-	if !model.Valid() || model == ModelAuto {
-		return "", &Error{Kind: KindUsage, ExitCode: -1, Err: fmt.Errorf("%w: %q", ErrUnknownModel, model)}
+func (r *ShortcutRunner) runTierWithImages(ctx context.Context, model Model, prompt string, imagePaths []string) (string, error) {
+	operation := OperationText
+	if len(imagePaths) != 0 {
+		operation = OperationImageInput
 	}
-	ref, ok := r.BridgeRefs[model]
-	outputType := BridgeOutputText
-	if requested, _ := ctx.Value(jsonOutputKey{}).(bool); requested && r.JSONBridgeRefs[model] != "" {
-		ref, ok = r.JSONBridgeRefs[model], true
-		outputType = routeSpecs[model].JSONBridge.Output
-	}
-	if !ok || strings.TrimSpace(ref) == "" {
-		return "", &Error{
-			Kind: KindShortcutMissing, ExitCode: -1,
-			Err: fmt.Errorf("bridge for %q was not positively discovered or explicitly configured", model),
+	d := r.shortcutDecision(ctx, model, operation)
+	return r.runDecision(ctx, d, prompt, imagePaths)
+}
+
+func (r *ShortcutRunner) runDecision(ctx context.Context, d RouteDecision, prompt string, imagePaths []string) (text string, failure error) {
+	model := d.Model
+	if !d.Available {
+		err := fmt.Errorf("bridge for %q was not positively discovered or explicitly configured", model)
+		if d.Evidence == EvidenceAmbiguous {
+			err = fmt.Errorf("multiple Shortcuts have the selected %s bridge name; resolve the duplicate before use", model)
+		} else if !model.Valid() {
+			err = fmt.Errorf("%w: %q", ErrUnknownModel, model)
+		} else if d.Refused == KindListFailure {
+			err = errors.New("Shortcuts discovery is incomplete; no bridge is proven missing")
+		} else if d.Refused == KindTransport {
+			err = errors.New("the Shortcuts transport is unavailable")
 		}
+		return "", &Error{Kind: d.Refused, ExitCode: -1, Err: err}
+	}
+	ref, outputType := r.BridgeRefs[model], d.Output
+	if outputType == BridgeOutputJSON {
+		ref = r.JSONBridgeRefs[model]
+	}
+	if strings.TrimSpace(ref) == "" {
+		return "", &Error{Kind: KindShortcutMissing, ExitCode: -1, Err: fmt.Errorf("no bridge reference was supplied for %q", model)}
 	}
 	if strings.HasPrefix(strings.TrimSpace(ref), "-") {
 		return "", &Error{Kind: KindUsage, Ref: ref, ExitCode: -1, Err: errors.New("bridge reference must not begin with '-'")}
@@ -1063,7 +1046,18 @@ func isAppleRateLimitOutput(out string) bool {
 }
 
 func isMissingShortcut(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "could not be found") ||
-		strings.Contains(lower, "shortcut not found")
+	// A missing input file, action or other resource is not a missing
+	// workflow. Even these specific diagnostics cannot authorize a retry.
+	message := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "Error:"))
+	message = strings.TrimSuffix(message, ".")
+	if message == "The shortcut could not be found" || message == "Shortcut not found" {
+		return true
+	}
+	const prefix, suffix = `The shortcut named "`, `" could not be found`
+	name, ok := strings.CutPrefix(message, prefix)
+	if !ok {
+		return false
+	}
+	name, ok = strings.CutSuffix(name, suffix)
+	return ok && name != "" && !strings.ContainsAny(name, "\"\r\n")
 }

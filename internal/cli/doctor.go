@@ -32,7 +32,7 @@ type bridgeCheck struct {
 	// Source is how the ref was resolved: config, shortcuts-list, or
 	// compiled-uuid.
 	Source string `json:"source"`
-	// Status is ok, unverified, missing, or unsupported.
+	// Status is ok, unverified, missing, ambiguous, or unsupported.
 	Status string `json:"status"`
 }
 
@@ -41,15 +41,19 @@ type bridgeCheck struct {
 var lookPath = exec.LookPath
 
 func newDoctorCmd(flags *rootFlags, newRunner newRunnerFunc) *cobra.Command {
-	var model string
+	var model, preview string
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check transport health: shortcuts CLI, bridge shortcuts, settings",
 		Example: `  hollis doctor
   hollis doctor --json
-  hollis doctor --agent`,
+  hollis doctor --agent
+  hollis doctor --preview json --model auto`,
 		Args: noExtraArgs("doctor"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("preview") {
+				return runRoutePreview(cmd, flags, newRunner, preview, model)
+			}
 			if cmd.Flags().Changed("model") {
 				return runSelectedDoctor(cmd, flags, model, newRunner)
 			}
@@ -102,6 +106,9 @@ func newDoctorCmd(flags *rootFlags, newRunner newRunnerFunc) *cobra.Command {
 				m := spec.ID
 				rb := resolved[m]
 				status := resolvedStatus(rb, osMajor)
+				if rb.Ambiguous {
+					status = "ambiguous"
+				}
 				if resErr != nil {
 					status = "unverified"
 					if m == runner.ModelCloudPro && osMajor > 0 && osMajor < runner.MeasuredOSMajor {
@@ -194,7 +201,9 @@ func newDoctorCmd(flags *rootFlags, newRunner newRunnerFunc) *cobra.Command {
 				indicator := "OK"
 				if b.Status != "ok" {
 					indicator = "MISSING"
-					if b.Status == "unsupported" {
+					if b.Status == "ambiguous" {
+						indicator = "AMBIGUOUS"
+					} else if b.Status == "unsupported" {
 						indicator = "UNSUPPORTED"
 					} else if b.Status == "unverified" {
 						indicator = "UNVERIFIED"
@@ -226,7 +235,8 @@ func newDoctorCmd(flags *rootFlags, newRunner newRunnerFunc) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&model, "model", "", "Check only local, cloud, cloud-pro, on-device, chatgpt or image")
+	cmd.Flags().StringVar(&model, "model", "", "Check a concrete route or image. A request preview also accepts auto")
+	cmd.Flags().StringVar(&preview, "preview", "", "Preview one fresh CLI request without inference: text, json, image-input, image-generation (animation), or schema")
 	return cmd
 }
 

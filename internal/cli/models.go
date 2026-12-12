@@ -53,6 +53,7 @@ https://github.com/kamenxrider/hollis/blob/main/docs/shortcuts.md`,
 			localStatus, localErr := probeNativeStatus(cmd.Context(), native)
 			nativeFacts := nativeAvailabilityFacts(native, localStatus, localErr)
 			localRow := localModelRow(localStatus, localErr)
+			localRow["operations"] = cliOperations(runner.ModelLocal, nil, checkedLocalStatus(localStatus, localErr))
 			if modelFilter == "local" {
 				annotateModel(localRow, defaultModel, defaultKnown, localReadiness(platformNotChecked, nativeFacts, localErr))
 				if flags.asJSON {
@@ -64,7 +65,7 @@ https://github.com/kamenxrider/hollis/blob/main/docs/shortcuts.md`,
 			osMajor := macosMajorVersion()
 			annotateModel(localRow, defaultModel, defaultKnown, localReadiness(osMajor, nativeFacts, localErr))
 			resolved, err := resolveBridges(cmd.Context())
-			if err != nil && !localStatus.Available {
+			if err != nil && !localStatus.Available && !hasConfiguredCandidate(resolved) {
 				return resolutionCLIError(err)
 			}
 			transport := shortcutsTransport(err)
@@ -89,6 +90,7 @@ https://github.com/kamenxrider/hollis/blob/main/docs/shortcuts.md`,
 						"verified":     rb.Verified,
 						"available":    rb.Available,
 						"capabilities": routeCapabilities(spec),
+						"operations":   cliOperations(spec.ID, resolved, nil),
 					}
 					annotateModel(row, defaultModel, defaultKnown, modelReadiness(spec.ID, rb, err, transport, osMajor, nativeFacts))
 					rows = append(rows, row)
@@ -123,6 +125,17 @@ func defaultMarker(model, configured string) string {
 	return ""
 }
 
+// Listing failure still allows explicit, unverified configured destinations.
+// Whether auto can choose one of them is a separate operation decision.
+func hasConfiguredCandidate(resolved map[runner.Model]runner.ResolvedBridge) bool {
+	for model := range resolved {
+		if canAttemptAfterDiscoveryFailure(resolved, model) {
+			return true
+		}
+	}
+	return false
+}
+
 func annotateModel(row map[string]any, configured string, configuredKnown bool, p setup.Plan) {
 	if configuredKnown {
 		row["default"] = row["model"] == configured
@@ -137,10 +150,11 @@ func annotateModel(row map[string]any, configured string, configuredKnown bool, 
 // autoModelRow derives auto from the cloud and on-device facts so its reason
 // never claims more than those rows: a failed discovery proves no bridge absent.
 func autoModelRow(resolved map[runner.Model]runner.ResolvedBridge, discoveryErr error, transport string, major int) map[string]any {
-	available := resolved[runner.ModelCloud].Available || resolved[runner.ModelOnDevice].Available
+	operations := cliOperations(runner.ModelAuto, resolved, nil)
+	available := operations.Text.Available
 	row := map[string]any{
-		"model": "auto", "apple_model": "fallback strategy: cloud first, on-device on failure",
-		"available": available,
+		"model": "auto", "apple_model": "cloud first, on-device only when discovery confirms Cloud is absent before launch",
+		"available": available, "operations": operations,
 	}
 	if major == 0 {
 		row["reason_code"], row["reason"] = "platform_unknown", "macOS version could not be checked"
@@ -151,6 +165,8 @@ func autoModelRow(resolved map[runner.Model]runner.ResolvedBridge, discoveryErr 
 	}
 	var resolutionErr *bridgeResolutionError
 	switch {
+	case operations.Text.Evidence == runner.EvidenceAmbiguous:
+		row["reason_code"], row["reason"] = "ambiguous_bridge", "duplicate Shortcut names prevent a unique selection"
 	case transport == "missing":
 		row["reason_code"], row["reason"] = "transport_missing", "Shortcuts transport missing; cloud and on-device cannot run"
 	case errors.As(discoveryErr, &resolutionErr) && resolutionErr.state:
@@ -215,7 +231,7 @@ func modelReadiness(model runner.Model, rb runner.ResolvedBridge, discoveryErr e
 		o.Native = native
 	} else {
 		o.Bridge = setup.BridgeFacts{Discovery: "completed", Reference: rb.Ref,
-			Configured: rb.Source == runner.SourceConfig || rb.Source == runner.SourceConfiguredUnverified, Discovered: rb.Verified}
+			Configured: rb.Configured(), Discovered: rb.Verified, Ambiguous: rb.Ambiguous}
 		if discoveryErr != nil {
 			o.Bridge.Discovery = "failed"
 			var resolutionErr *bridgeResolutionError

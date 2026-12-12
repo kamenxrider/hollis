@@ -1,7 +1,8 @@
 # Capability boundaries and evidence policy
 
 Hollis exposes the separate Cloud and Cloud Pro choices available in Apple's
-Shortcuts Use Model action. Existing `on-device` and `auto` routing is unchanged.
+Shortcuts Use Model action. The [unreleased verification record](docs/releases/unreleased.md)
+tracks the routing changes separately from the historical results below.
 The explicit `local` route uses the native Foundation Models SDK independently
 of Shortcuts; see [native local](docs/native-local.md).
 

@@ -8,7 +8,8 @@ agent schema version remain unchanged.
 
 | Machine code | Meaning | CLI exit | HTTP status | Next action |
 | --- | --- | --- | --- | --- |
-| `invalid_json_output` | JSON-object mode received something other than one valid object | 5 | 502 | Clarify with `-s`, or use Local `--schema`; no retry or repair. Shortcut JSON errors include the raw answer in `error.details.raw_response` |
+| `chat_route_required` | Stored chat history has no confirmed text destination | 2 | n/a | Review the history locally with `hollis chats show <id>`. To authorize On-Device replay, run `hollis chats set-route <id> --model on-device` |
+| `invalid_json_output` | An answer failed JSON framing or an optional schema or value check | 5 | 502 | Inspect [validation details](#json-validation-details) when checks are enabled. Default Shortcut JSON errors include the raw answer in `error.details.raw_response` |
 | `rate_limited` | An advisory PCC reading of limit reached, Shortcuts code 1508, explicit usage-limit text, or likely-limit “can't be completed right now” diagnostic | 5 | 429, no Retry-After | Apple is rate-limiting cloud requests from this Mac. Wait before trying again (this can last hours). No automatic retry or model fallback |
 | `content_refused` | Shortcuts model rejection, code 900 | 5 | 422 | Apple declined this request. Rephrasing may help; retrying will not. |
 | `access_required` | Shortcuts account access failure, code 1511 | 5 | 403 | Cloud Pro is not available for this account. |
@@ -37,8 +38,8 @@ agent schema version remain unchanged.
 | `tool_denied` | The MCP call was not explicitly approved | 5 | n/a | The run stops; later calls do not execute |
 | `tool_not_allowlisted` | An automatic MCP call has no current reviewed allow-list entry | 5 | n/a | Review its definition with `hollis mcp tools` and pin it with `hollis mcp allow` |
 | `tool_definition_changed` | An automatic MCP tool no longer matches its reviewed definition pin | 5 | n/a | Review the changed definition before pinning again |
-| `tool_result_too_large` | An MCP result exceeds the hard 1 MiB cap, or still cannot fit with partial results enabled | 5 | n/a | Narrow the request or start a new chat |
-| `tool_result_too_large_for_local` | With partial results off, an MCP result cannot fit Local's next decision | 5 | n/a | Nothing was truncated. The message gives the server, tool, byte count, and `--partial-results` suggestion |
+| `tool_result_too_large` | An MCP result exceeds the hard 1 MiB cap, or still cannot fit with partial results enabled | 5 | n/a | A call may already have taken effect. Check before repeating it. Limit the size of future responses at the server |
+| `tool_result_too_large_for_local` | With partial results off, an MCP result cannot fit Local's next decision | 5 | n/a | The tool returned a result. Check its effect before repeating the request. No excerpt or full-result file was saved |
 | `tool_name_conflict` | Caller and MCP tools share a rendered name | 2 | n/a | Rename the caller tool or select noncolliding servers |
 | `tool_count_limit` | The combined offer exceeds 128, or caller tools exceed 32 | 2 | n/a | Select fewer servers or caller tools; no automatic pruning occurs |
 
@@ -46,9 +47,27 @@ JSON-object mode returns one validated JSON object on success; invalid output
 fails explicitly with `invalid_json_output`. A request can still fail or return
 wrong data. Shortcut routes do not enforce requested fields, types or values:
 models may add keys, use `false` or `"null"` instead of null, nest answers or
-change punctuation. Those differences do not cause `invalid_json_output` when
+change punctuation. By default those differences do not cause `invalid_json_output` when
 the answer is still a valid object. Local `--schema` / `json_schema` constrains
 structure and types to the supported schema subset, not factual correctness.
+
+## JSON validation details
+
+With `--validate-schema`, `--expect-json` or HTTP `hollis_validation`, an
+output failure carries `error.details.validation`. The stage is `syntax`
+for a malformed or ambiguous object, `schema` for a constraint violation
+or `content` for a difference from the expected object. For example,
+`{"stage":"content","reason":"value_mismatch","pointer":"/total"}`
+means the value at `total` differs. Other reasons include `duplicate_key`,
+`missing_key`, `unexpected_key` and `wrong_type`.
+
+The pointer can contain field names from your contract and array indices.
+An empty pointer refers to the document or an omitted location. Unexpected
+field names from the model, raw answers and expected values stay out of
+these errors. Check the contract and the reported model before deciding how
+to proceed. No automatic retry or repair occurs.
+
+## Other error details
 
 `native_protocol` is a component mismatch, not a bad invocation: the command
 was understood and the installed helper cannot serve it. It shares
@@ -78,7 +97,7 @@ JSON adds `error.suggestion`, even when `--select` requests only answer fields.
 For example:
 
 ```text
-the result from wiki/read was 53472 bytes, too big for Local; nothing was truncated. Re-run with --partial-results to let Local answer from the first part of the result (you will be told how much it saw).
+the result from wiki/read was 53472 bytes, too big for Local; nothing was truncated. The tool returned a result. Check the effect before repeating the request. For future requests, --partial-results lets Local use an excerpt and saves the full result privately.
 ```
 
 Opt-in through `--partial-results` or `config set partial-results on` applies
@@ -147,7 +166,8 @@ a safety-filter rejection, a rate limit, or a broken bridge. Hollis recognizes
 only the complete recorded failed-process diagnostic. It never classifies a
 successful answer by refusal-like wording. Known Apple usage-limit diagnostics
 on stdout with exit 0 are an exception: they are errors, never answers.
-Shortcuts failures keep sanitized stdout/stderr excerpts (at most 2 KiB plus a
+With the optional JSON checks, transport errors omit both output streams.
+By default Shortcuts failures keep sanitized stdout/stderr excerpts (at most 2 KiB plus a
 truncation marker each) in the message and JSON/HTTP `error.details` as
 `apple_stdout`/`apple_stderr`. Prompt text, private paths, control characters
 and credential-like values are removed. Arbitrary nested transport diagnostics
@@ -198,11 +218,31 @@ complete code blocks are skipped. If all complete blocks are empty, exit 3 says
 prose. Without a complete fence, the whole answer is printed. Exit 7 remains
 reserved for timeouts; `--code` rejects JSON and agent output.
 
-Runtime `auto` tries Cloud once and can try On-Device once **only** after a
-confirmed missing bridge. Rate limits, content refusals, access failures, declines, unknown failures,
-empty output, timeouts, cancellations and crashes stop without a second model
-call. Explicit models never fall back. The plugin chooses a concrete model
-(Cloud by default), so it does not invoke runtime `auto` implicitly.
+Runtime `auto` selects Cloud unless a completed Shortcuts listing establishes
+**before launch** that the Cloud bridge for this operation is absent. Only then
+can it select On-Device. The CLI reports `fallback_reason: shortcut_missing`
+when that alternative answers. An explicit tier stays on that tier.
+
+A failed listing leaves absence unknown. A configured primary reference can
+still be used as an unverified candidate if the transport is present. If only
+On-Device is configured and the list fails, choose `--model on-device`
+explicitly. A duplicate target name blocks that variant with a usage error.
+Resolve the duplicate in Shortcuts and run `hollis doctor`. A server uses
+its startup snapshot, so restart it after changing bridges or configuration.
+
+For JSON requests, a configured workflow keeps its text wire even if a separate
+Dictionary workflow is installed. Hollis checks that the result is one JSON
+object. Without an override, a unique Dictionary workflow can serve JSON even
+when the text workflow is absent. It cannot serve ordinary text.
+
+Once a Shortcut launches, its result is final. A specific missing-workflow
+diagnostic can still return `missing` (CLI exit 3, HTTP 502
+`model_unavailable`). It does not show whether any work took place. An input
+file reported missing by the child is a `shortcut_failed` error, not evidence
+that the workflow is missing. Neither failure launches a second request.
+Rate limits, refusals, empty output, timeouts, cancellations and crashes also
+stop. The plugin normally selects a concrete model and does not invoke
+runtime `auto` implicitly.
 
 After a failed Shortcuts run, macOS unified logs may distinguish
 `WFAskLLMActionErrorDomain` codes 1508, 900 and 1511. Hollis bounds the check to

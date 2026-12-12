@@ -20,7 +20,7 @@ func missingJSONBridgeWarnings(resolved map[runner.Model]runner.ResolvedBridge, 
 	var warnings []bridgeWarning
 	for _, model := range models {
 		bridge := resolved[model]
-		if bridge.JSONDiscoveryKnown && bridge.JSONRef == "" {
+		if bridge.JSONDiscoveryKnown && bridge.JSONRef == "" && !bridge.Configured() && !bridge.JSONAmbiguous {
 			spec, ok := runner.Spec(model)
 			if !ok || (spec.MinOSMajor > 0 && osMajor < spec.MinOSMajor) {
 				continue

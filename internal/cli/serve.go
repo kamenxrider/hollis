@@ -119,13 +119,13 @@ such as Tailscale, WireGuard, or an SSH tunnel. Native local supports streaming;
 			api := server.New(r, token)
 			api.AllowUnauthenticated = noAuth
 			api.MaxConcurrency = maxConcurrency
-			imageConfig, err := loadConfig()
+			startupConfig, err := readSetupConfig()
 			if err != nil {
 				return configErr(err)
 			}
 			api.ImageGenerator = generator
-			api.ImageBridge = imageConfig.ImageBridge
-			api.ImageBridges = imageConfig.ImageBridges
+			api.ImageBridge = startupConfig.ImageBridge
+			api.ImageBridges = startupConfig.ImageBridges
 			// Keep the probe's classification. Available records only whether
 			// local resolved; a helper that answered but disagreed about its
 			// protocol is a component mismatch the local routes must report as
@@ -133,12 +133,8 @@ such as Tailscale, WireGuard, or an SSH tunnel. Native local supports streaming;
 			localStatus, localStatusErr := probeNativeStatus(cmd.Context(), r)
 			api.LocalStatus = localStatus
 			api.LocalStatusError = localStatusErr
-			if resolved, resolveErr := resolveForRunner(cmd.Context(), newRunner); resolveErr != nil && !canAttemptAfterDiscoveryFailure(resolved, "auto") && !localStatus.Available {
-				return resolutionCLIError(resolveErr)
-			} else if resolved != nil {
-				applyResolvedRefs(r, resolved)
-				api.Available = availabilityMap(resolved)
-				api.Available[string(runner.ModelLocal)] = localStatus.Available
+			if err := configureServeRoutes(cmd.Context(), api, startupConfig); err != nil {
+				return err
 			}
 
 			stopCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -192,6 +188,23 @@ such as Tailscale, WireGuard, or an SSH tunnel. Native local supports streaming;
 	cmd.Flags().IntVar(&maxConcurrency, "max-concurrency", 1, "Maximum simultaneous model runs (1-4)")
 	flags.checkFlagsBeforeHelp(cmd, validateServeFlags)
 	return cmd
+}
+
+// Keep one configuration and discovery snapshot for the lifetime of the
+// server. A failed list can still admit an explicit configured tier. It
+// cannot establish the absence needed to move auto from Cloud to On-Device.
+func configureServeRoutes(ctx context.Context, api *server.Server, c config) error {
+	if !requireRealRunner(api.Runner) {
+		return nil
+	}
+	resolved, _, err := discoverBridges(ctx, c)
+	if err != nil && !api.LocalStatus.Available && !hasConfiguredCandidate(resolved) {
+		return resolutionCLIError(err)
+	}
+	applyResolvedRefs(api.Runner, resolved)
+	api.Available = availabilityMap(resolved)
+	api.Available[string(runner.ModelLocal)] = api.LocalStatus.Available
+	return nil
 }
 
 func literalLoopback(host string) (loopback bool, literalIP bool) {

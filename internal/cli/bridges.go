@@ -110,23 +110,35 @@ func bridgeOverrides(c config) map[runner.Model]string {
 }
 
 // resolveBridges computes the runtime bridge resolution used across the
-// CLI: config override > `shortcuts
-// list` name match > compiled placeholder UUID. The list subprocess is skipped
-// only when every tier has a config override.
+// CLI. The complete listing supplies evidence for both output variants.
+// Reading configuration here must also be safe for observation-only callers.
 func resolveBridges(ctx context.Context) (map[runner.Model]runner.ResolvedBridge, error) {
 	resolved, _, err := resolveBridgesWithNames(ctx)
 	return resolved, err
 }
 
 func resolveBridgesWithNames(ctx context.Context) (map[runner.Model]runner.ResolvedBridge, []string, error) {
-	c, err := loadConfig()
+	c, err := readSetupConfig()
 	if err != nil {
 		return nil, nil, &bridgeResolutionError{state: true, err: fmt.Errorf("load bridge config: %w", err)}
 	}
+	return discoverBridges(ctx, c)
+}
+
+// discoverBridges makes both variants agree with one observed configuration.
+func discoverBridges(ctx context.Context, c config) (map[runner.Model]runner.ResolvedBridge, []string, error) {
 	overrides := bridgeOverrides(c)
 	names, listErr := listInstalledShortcuts(ctx)
 	if listErr != nil {
-		return runner.ResolveBridges(nil, false, macosMajorVersion(), overrides), nil, &bridgeResolutionError{err: listErr}
+		resolved := runner.ResolveBridges(nil, false, macosMajorVersion(), overrides)
+		if _, pathErr := lookPath(runner.DefaultShortcutsPath); pathErr != nil {
+			for model, bridge := range resolved {
+				bridge.TransportUnavailable = true
+				bridge.Available = false
+				resolved[model] = bridge
+			}
+		}
+		return resolved, nil, &bridgeResolutionError{err: listErr}
 	}
 	return runner.ResolveBridges(names, true, macosMajorVersion(), overrides), names, nil
 }
@@ -135,72 +147,39 @@ func resolveBridgesWithNames(ctx context.Context) (map[runner.Model]runner.Resol
 // refs. Test fakes are left untouched: they intentionally abstract the
 // transport away, and resolution is a transport-presence concern.
 func applyResolvedRefs(r runner.Runner, resolved map[runner.Model]runner.ResolvedBridge) {
-	sr := shortcutTransport(r)
-	if sr == nil {
-		return
+	if sr := shortcutTransport(r); sr != nil {
+		sr.SetResolvedBridges(resolved)
 	}
-	refs := make(map[runner.Model]string, len(resolved))
-	jsonRefs := make(map[runner.Model]string, len(resolved))
-	for m, rb := range resolved {
-		sr.JSONDiscoveryKnown = rb.JSONDiscoveryKnown
-		if rb.JSONRef != "" {
-			jsonRefs[m] = rb.JSONRef
-		}
-		if rb.Available {
-			refs[m] = rb.Ref
-		}
-	}
-	sr.BridgeRefs = refs
-	sr.JSONBridgeRefs = jsonRefs
 }
 
-// jsonResolvedAvailability permits a JSON-only installation for JSON requests
-// without making it available for ordinary text or image requests.
-func jsonResolvedAvailability(resolved map[runner.Model]runner.ResolvedBridge) map[runner.Model]runner.ResolvedBridge {
-	if resolved == nil {
+// checkModelAvailable is the text gate for chat, config and batch.
+func checkModelAvailable(resolved map[runner.Model]runner.ResolvedBridge, m runner.Model) error {
+	return checkRouteAvailable(runner.RouteRequest{Model: m, Operation: runner.OperationText, Bridges: resolved})
+}
+
+func checkRouteAvailable(q runner.RouteRequest) error {
+	if q.Bridges == nil || q.Model == runner.ModelLocal {
+		// Native readiness belongs to the helper. Fakes may abstract Shortcuts.
 		return nil
 	}
-	out := make(map[runner.Model]runner.ResolvedBridge, len(resolved))
-	for model, bridge := range resolved {
-		if bridge.JSONRef != "" {
-			bridge.Available = true
-		}
-		out[model] = bridge
+	d := runner.DecideRoute(q)
+	if d.Available {
+		return nil
 	}
-	return out
-}
-
-// checkModelAvailable refuses tiers whose bridge did not resolve. Auto is
-// viable when at least cloud or on-device resolved; its runner skips any
-// unavailable primary and can fall back without invoking a compiled UUID.
-func checkModelAvailable(resolved map[runner.Model]runner.ResolvedBridge, m runner.Model) error {
-	if m == runner.ModelAuto {
-		if resolved == nil { // Fake runners abstract transport discovery in tests.
-			return nil
-		}
-		if resolved[runner.ModelCloud].Available || resolved[runner.ModelOnDevice].Available {
-			return nil
-		}
+	if d.Evidence == runner.EvidenceAmbiguous {
+		return usageErr(fmt.Errorf("multiple Shortcuts have the selected %s bridge name; resolve the duplicate before use", d.Model))
+	}
+	if q.Model == runner.ModelAuto {
 		return usageErr(errors.New("auto is not available (neither cloud nor on-device bridge is installed or explicitly configured)"))
 	}
-	if rb, ok := resolved[m]; ok && !rb.Available {
-		return usageErr(runner.UnavailableErr(m))
-	}
-	return nil
+	return usageErr(runner.UnavailableErr(q.Model))
 }
 
-// canAttemptAfterDiscoveryFailure is deliberately narrow: only explicit
-// user-configured references survive a failed `shortcuts list`. Compiled
-// placeholders are candidates, never installation proof.
+// A failed list permits an unverified, configured primary. It can never
+// establish the Cloud absence required to select the auto alternative.
 func canAttemptAfterDiscoveryFailure(resolved map[runner.Model]runner.ResolvedBridge, m runner.Model) bool {
-	configured := func(tier runner.Model) bool {
-		rb, ok := resolved[tier]
-		return ok && rb.Available && rb.Source == runner.SourceConfiguredUnverified
-	}
-	if m == runner.ModelAuto {
-		return configured(runner.ModelCloud) || configured(runner.ModelOnDevice)
-	}
-	return configured(m)
+	d := runner.DecideRoute(runner.RouteRequest{Model: m, Bridges: resolved})
+	return d.Available && d.Evidence == runner.EvidenceConfigured && !d.Fallback.Used
 }
 
 // availabilityMap flattens a resolution into the server's per-tier gate.

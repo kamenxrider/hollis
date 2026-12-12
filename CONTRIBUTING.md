@@ -72,6 +72,7 @@ python3 scripts/package-bridges.py dist
 python3 scripts/plugin/package_runtime.py dist --version 0.7.1
 python3 scripts/release/privacy.py --archive dist/hollis-0.7.1-darwin-arm64.zip --kind bundle
 python3 scripts/release/privacy.py --archive dist/hollis-bridges.zip --kind bridges
+python3 scripts/release/verify_native.py dist --version 0.7.1
 HOLLIS_NATIVE_HELPER="$PWD/dist/hollis-native-darwin-arm64" \
   python3 -m unittest discover -s scripts/native -p 'test_*.py'
 ```
@@ -81,6 +82,12 @@ With it set, an unsupported host or a missing or non-executable helper fails
 the suite instead of skipping it. [Native helper protocol harness](scripts/native/README.md)
 explains how to add a case, and [Testing Hollis](docs/testing.md) covers the
 schema parity and SQLite migration gates.
+
+The native release check requires an executed, nonempty Go and Swift schema
+comparison and packaged PDF extraction. A skipped case fails the check. It
+also checks that missing or incompatible helpers cannot return a usable answer.
+Use the [roadmap](docs/roadmap.md) for priorities and
+[release notes](docs/releases/README.md) for qualification status.
 
 ## No live calls in CI
 
